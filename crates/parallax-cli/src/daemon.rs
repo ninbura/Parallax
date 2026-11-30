@@ -111,7 +111,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long daemon shutdown waits for the embedded web GUI listener and its
 /// active connections to finish closing before aborting the supervisor task
 /// (longer than `parallax_gui::server`'s 2 s drain cap).
-const GUI_SHUTDOWN_WAIT: Duration = Duration::from_secs(4);
+const GUI_SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 // A log line nobody can read is dropped: `println!` would panic, possibly in a
 // task, leaving the rest of the daemon running without it.
@@ -1410,7 +1410,24 @@ async fn supervise_gui(
             continue;
         };
 
-        match auth.has_admin().await {
+        let has_admin = tokio::select! {
+            biased;
+            _ = stop.changed() => return,
+            cmd = cmds.recv() => {
+                match cmd {
+                    Some(GuiCommand::Start(next)) => target = Some(next),
+                    Some(GuiCommand::Stop(ack)) => {
+                        target = None;
+                        last_err = None;
+                        let _ = ack.send(());
+                    }
+                    None => return,
+                }
+                continue;
+            }
+            res = auth.has_admin() => res,
+        };
+        match has_admin {
             Ok(true) => setup_token.clear(),
             Ok(false) => match setup_token.ensure() {
                 Ok(true) => {
@@ -1429,23 +1446,19 @@ async fn supervise_gui(
         if *stop.borrow() {
             return;
         }
-        let mut changed_before_bind = false;
         while let Ok(cmd) = cmds.try_recv() {
             match cmd {
-                GuiCommand::Start(next) if next == addr => {}
                 GuiCommand::Start(next) => {
                     target = Some(next);
-                    changed_before_bind = true;
                 }
                 GuiCommand::Stop(ack) => {
                     target = None;
                     last_err = None;
-                    changed_before_bind = true;
                     let _ = ack.send(());
                 }
             }
         }
-        if changed_before_bind {
+        if target != Some(addr) {
             continue;
         }
 
@@ -1486,9 +1499,10 @@ async fn supervise_gui(
         }
         while let Ok(cmd) = cmds.try_recv() {
             match cmd {
-                GuiCommand::Start(next) if next == addr => {}
                 GuiCommand::Start(next) => {
-                    listener.take();
+                    if target != Some(next) {
+                        listener.take();
+                    }
                     target = Some(next);
                 }
                 GuiCommand::Stop(ack) => {
@@ -1512,10 +1526,13 @@ async fn supervise_gui(
             addr.ip().is_loopback(),
             Arc::clone(&setup_token),
         );
-        let serve_fut = parallax_gui::server::serve(listener, state, async move {
+        // Run `serve` inside a one-task JoinSet so a panic in the server task
+        // is caught without killing the supervisor (which would fail later
+        // applies), while dropping the supervisor still aborts `serve`.
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(parallax_gui::server::serve(listener, state, async move {
             let _ = shutdown_rx.await;
-        });
-        tokio::pin!(serve_fut);
+        }));
 
         let mut server_finished = false;
         let mut stop_ack: Option<oneshot::Sender<()>> = None;
@@ -1537,10 +1554,12 @@ async fn supervise_gui(
                     }
                     None => break true,
                 },
-                res = &mut serve_fut => {
+                res = server.join_next() => {
                     server_finished = true;
-                    if let Err(e) = res {
-                        warn(format!("warning: gui: server exited: {e}"));
+                    match res {
+                        Some(Ok(Ok(()))) | None => {}
+                        Some(Ok(Err(e))) => warn(format!("warning: gui: server exited: {e}")),
+                        Some(Err(e)) => warn(format!("warning: gui: task failed: {e}")),
                     }
                     break false;
                 }
@@ -1549,8 +1568,12 @@ async fn supervise_gui(
 
         if !server_finished {
             let _ = shutdown_tx.send(());
-            if let Err(e) = serve_fut.await {
-                warn(format!("warning: gui: server exited: {e}"));
+            while let Some(res) = server.join_next().await {
+                match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => warn(format!("warning: gui: server exited: {e}")),
+                    Err(e) => warn(format!("warning: gui: task failed: {e}")),
+                }
             }
         }
         if let Some(ack) = stop_ack {
@@ -3671,10 +3694,15 @@ mod tests {
         ka.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let req = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n";
         ka.write_all(req).unwrap();
+        let mut first = Vec::new();
         let mut buf = [0u8; 512];
-        let n = ka.read(&mut buf).unwrap();
+        while !first.ends_with(b"\r\n\r\nok") {
+            let n = ka.read(&mut buf).unwrap();
+            assert!(n > 0, "EOF before full first response");
+            first.extend_from_slice(&buf[..n]);
+        }
         assert!(
-            String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200 OK"),
+            String::from_utf8_lossy(&first).starts_with("HTTP/1.1 200 OK"),
             "first keep-alive request failed"
         );
 
@@ -3689,13 +3717,21 @@ mod tests {
         );
         if ka.write_all(req).is_ok() {
             let mut reply = [0u8; 256];
-            if let Ok(m) = ka.read(&mut reply) {
-                assert_eq!(
-                    m,
-                    0,
+            match ka.read(&mut reply) {
+                Ok(0) => {}
+                Ok(m) => panic!(
                     "keep-alive connection still answered after narrow_gui: {}",
                     String::from_utf8_lossy(&reply[..m])
-                );
+                ),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    panic!("keep-alive connection stayed open past narrow_gui: {e}");
+                }
+                Err(_) => {}
             }
         }
 
@@ -3876,6 +3912,30 @@ mod tests {
         );
 
         widen_gui(&ctl, &mut served, Some(addr));
+        drop(wait_connect(addr));
+
+        let _ = stop_tx.send(true);
+        let _ = gui_rt.block_on(task);
+    }
+
+    /// #161 review: a `Stop` followed immediately by `Start` for the same
+    /// address in the command queue must still leave the GUI listening there.
+    #[test]
+    fn stop_followed_by_same_address_start_rebinds() {
+        let dir = TempDir::new_in(&std::env::temp_dir(), "parallax-daemon-gui-restart").unwrap();
+        let gui_rt = tokio::runtime::Runtime::new().unwrap();
+        let (ctl, _publish, stop_tx, task) = running_gui(&gui_rt, &dir);
+        let addr = free_loopback_v4();
+
+        // Queue Start -> Stop -> Start(same addr) back to back so they can be
+        // observed in one drain pass.
+        assert!(ctl.start(addr));
+        let stopped = ctl.stop();
+        assert!(ctl.start(addr));
+        engine_rt()
+            .block_on(tokio::time::timeout(Duration::from_secs(2), stopped))
+            .expect("stop ack timed out")
+            .unwrap();
         drop(wait_connect(addr));
 
         let _ = stop_tx.send(true);

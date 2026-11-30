@@ -1722,9 +1722,17 @@ mod tests {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         let req = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n";
         stream.write_all(req).await.unwrap();
+        let mut first = Vec::new();
         let mut buf = [0u8; 1024];
-        let n = stream.read(&mut buf).await.unwrap();
-        let first = String::from_utf8_lossy(&buf[..n]);
+        while !first.ends_with(b"\r\n\r\nok") {
+            let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+                .await
+                .expect("timed out reading first response")
+                .unwrap();
+            assert!(n > 0, "EOF before full first response");
+            first.extend_from_slice(&buf[..n]);
+        }
+        let first = String::from_utf8_lossy(&first);
         assert!(
             first.starts_with("HTTP/1.1 200 OK"),
             "first request failed: {first}"

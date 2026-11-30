@@ -1626,7 +1626,7 @@ if not first.startswith(b"HTTP/1.1 200 OK") or not first.endswith(b"\r\n\r\nok")
     open(out, "w").write(f"FIRST_FAIL:{first!r}\n")
     sys.exit(0)
 open(ready, "w").write("ready\n")
-deadline = time.monotonic() + 15
+deadline = time.monotonic() + 30
 while not os.path.exists(go) and time.monotonic() < deadline:
     time.sleep(0.02)
 s.settimeout(2)
@@ -1637,6 +1637,8 @@ try:
         open(out, "w").write("CLOSED\n")
     else:
         open(out, "w").write(f"STILL_OPEN:{second[:80]!r}\n")
+except (socket.timeout, TimeoutError):
+    open(out, "w").write("TIMED_OUT\n")
 except OSError:
     open(out, "w").write("CLOSED\n")
 finally:
@@ -1651,8 +1653,11 @@ PY
         [ -f "$WORK/gui-ka-gw.ready" ] && [ -f "$WORK/gui-ka-laptop.ready" ] && break
         sleep 0.05
     done
-    [ -f "$WORK/gui-ka-gw.ready" ] && [ -f "$WORK/gui-ka-laptop.ready" ] \
-        || fail "(af) keep-alive probe did not establish before GUI rebind"
+    if [ ! -f "$WORK/gui-ka-gw.ready" ] || [ ! -f "$WORK/gui-ka-laptop.ready" ]; then
+        kill "$KA_GW_PID" "$KA_LAPTOP_PID" 2>/dev/null || true
+        wait "$KA_GW_PID" "$KA_LAPTOP_PID" 2>/dev/null || true
+        fail "(af) keep-alive probe did not establish before GUI rebind"
+    fi
     $P config import "$WORK/before-gui.toml" >/dev/null \
         || fail "(af) importing before-gui.toml during keep-alive teardown check"
     touch "$WORK/gui-ka-go"
