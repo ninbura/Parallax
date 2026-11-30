@@ -21,7 +21,7 @@ Parallax's mascot is **Bead**, a chrome sphere whose two eyes are laser beams: o
 | File | What it's for |
 | --- | --- |
 | `favicon.ico`, `favicon-32.png`, `favicon-180.png` | The favicon: Bead in 3D facing forward, on a transparent background, with each size drawn on its own (16, 32 and 48 px in the ICO). Link these first. |
-| `favicon.svg` | Vector fallback: the Glow drawing (chrome Bead, red laser beams), the same art as the Mac icon's vector version. |
+| `favicon.svg` | Vector fallback: flat Bead with grey beams on the dark plate (same art as `icon.svg`). |
 | `apple-touch-icon.png` | iPhone home screen: 180×180, opaque, square corners. The 3D Bead, framed like the avatar. |
 | `icon-192.png`, `icon-512.png` | Installed web app (PWA) icons, the same 3D Bead. |
 | `icon-maskable-512.png` | Maskable PWA icon, full bleed, Bead near the middle so circle and squircle crops keep him whole. |
