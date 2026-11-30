@@ -55,7 +55,7 @@ const LOGIN_MAX_BACKOFF_SECS: u64 = 60;
 include!(concat!(env!("OUT_DIR"), "/assets_manifest.rs"));
 
 const ASSET_BOOT_JS: &str =
-    "import init from '/assets/parallax_gui_web.js';\ninit('/assets/parallax_gui_web_bg.wasm');\n";
+    "import init from '/assets/parallax_gui_web.js';\ninit({ module_or_path: '/assets/parallax_gui_web_bg.wasm' });\n";
 
 /// True when the binary was compiled with the full Tailwind CSS + WASM bundle.
 pub const HAS_BUNDLED_ASSETS: bool = cfg!(parallax_gui_bundle);
@@ -381,7 +381,7 @@ fn security_headers(headers: &mut HeaderMap, cache_control: &'static str) {
     );
     headers.insert(
         HeaderName::from_static("referrer-policy"),
-        HeaderValue::from_static("no-referrer"),
+        HeaderValue::from_static("same-origin"),
     );
     headers.insert(
         HeaderName::from_static("content-security-policy"),
@@ -425,17 +425,49 @@ fn extract_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     None
 }
 
+fn is_loopback_peer(state: &GuiState, ext: &Extensions) -> bool {
+    match ext.get::<PeerAddr>() {
+        Some(PeerAddr(addr)) => addr.ip().is_loopback(),
+        None => state.listen_is_loopback,
+    }
+}
+
 /// Verify browser same-origin headers on state-changing POST routes to block
 /// cross-site CSRF and DNS-rebinding form submissions.
-fn check_same_origin(headers: &HeaderMap) -> Result<(), &'static str> {
-    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
-        let val = sfs.trim();
+fn check_same_origin(
+    state: &GuiState,
+    headers: &HeaderMap,
+    ext: &Extensions,
+) -> Result<(), &'static str> {
+    let sfs = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    if let Some(val) = sfs {
         if !val.eq_ignore_ascii_case("same-origin") && !val.eq_ignore_ascii_case("none") {
             return Err("Cross-site request rejected.");
         }
     }
     if let Some(origin) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
         let origin = origin.trim();
+        // Embedded webviews and strict privacy settings can send `Origin: null`
+        // on same-origin fetches. Accept that only when accompanied by our
+        // non-CORS-safelisted UI header (unforgeable by cross-site forms and
+        // blocked by CORS preflight from any cross-origin script) or an
+        // explicit `Sec-Fetch-Site: same-origin` / `none`.
+        if origin.is_empty() || origin.eq_ignore_ascii_case("null") {
+            let has_ui_header = headers
+                .get("x-parallax-ui")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim() == "1");
+            let same_site = sfs.is_some_and(|v| {
+                v.eq_ignore_ascii_case("same-origin") || v.eq_ignore_ascii_case("none")
+            });
+            if has_ui_header || same_site {
+                return Ok(());
+            }
+            return Err("Origin header is not permitted.");
+        }
         let Some((_, rest)) = origin.split_once("://") else {
             return Err("Origin header is not permitted.");
         };
@@ -445,7 +477,19 @@ fn check_same_origin(headers: &HeaderMap) -> Result<(), &'static str> {
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .unwrap_or("");
-        if host.is_empty() || !origin_auth.eq_ignore_ascii_case(host) {
+        let fwd_host = is_loopback_peer(state, ext)
+            .then(|| {
+                headers
+                    .get("x-forwarded-host")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.split(',').next())
+                    .map(str::trim)
+            })
+            .flatten()
+            .unwrap_or("");
+        let matches_host = !host.is_empty() && origin_auth.eq_ignore_ascii_case(host);
+        let matches_fwd = !fwd_host.is_empty() && origin_auth.eq_ignore_ascii_case(fwd_host);
+        if !matches_host && !matches_fwd {
             return Err("Cross-origin request rejected.");
         }
     }
@@ -455,11 +499,7 @@ fn check_same_origin(headers: &HeaderMap) -> Result<(), &'static str> {
 /// Trust `X-Forwarded-Proto: https` only when the connection came from a local
 /// loopback reverse proxy (or when bound exclusively to loopback).
 fn is_https_request(state: &GuiState, headers: &HeaderMap, ext: &Extensions) -> bool {
-    let trusted_proxy = match ext.get::<PeerAddr>() {
-        Some(PeerAddr(addr)) => addr.ip().is_loopback(),
-        None => state.listen_is_loopback,
-    };
-    if !trusted_proxy {
+    if !is_loopback_peer(state, ext) {
         return false;
     }
     headers
@@ -591,7 +631,7 @@ async fn api_auth_setup(
     ext: Extensions,
     Json(body): Json<PasswordRequest>,
 ) -> Response {
-    if let Err(msg) = check_same_origin(&headers) {
+    if let Err(msg) = check_same_origin(&state, &headers, &ext) {
         return json_error(StatusCode::FORBIDDEN, msg);
     }
     // Fail fast before doing Argon2 work if an admin already exists.
@@ -694,7 +734,7 @@ async fn api_auth_login(
     ext: Extensions,
     Json(body): Json<PasswordRequest>,
 ) -> Response {
-    if let Err(msg) = check_same_origin(&headers) {
+    if let Err(msg) = check_same_origin(&state, &headers, &ext) {
         return json_error(StatusCode::FORBIDDEN, msg);
     }
     if let Ok(throttle) = state.login_throttle.lock() {
@@ -784,7 +824,7 @@ async fn api_auth_logout(
     headers: HeaderMap,
     ext: Extensions,
 ) -> Response {
-    if let Err(msg) = check_same_origin(&headers) {
+    if let Err(msg) = check_same_origin(&state, &headers, &ext) {
         return json_error(StatusCode::FORBIDDEN, msg);
     }
     if let Some(tok) = extract_cookie(&headers, SESSION_COOKIE) {
@@ -1506,6 +1546,51 @@ mod tests {
             .to_str()
             .unwrap()
             .contains("Secure"));
+
+        // `Origin: null` without `X-Parallax-Ui` or `Sec-Fetch-Site: same-origin` is rejected,
+        // while `Origin: null` from our same-origin UI (`X-Parallax-Ui: 1`) is accepted
+        // (e.g. embedded webviews / privacy settings), unless `Sec-Fetch-Site` says `cross-site`.
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header(ORIGIN, "null")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header(ORIGIN, "null")
+                .header("sec-fetch-site", "cross-site")
+                .header("x-parallax-ui", "1")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header(ORIGIN, "null")
+                .header("x-parallax-ui", "1")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
 
         // When compiled with bundled assets, every JS import in parallax_gui_web.js resolves 200.
         if HAS_BUNDLED_ASSETS {

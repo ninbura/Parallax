@@ -27,6 +27,10 @@ pub async fn post_empty(url: &str) -> Result<(), String> {
     opts.set_mode(RequestMode::SameOrigin);
     opts.set_credentials(RequestCredentials::SameOrigin);
 
+    let headers = Headers::new().map_err(|_| "creating headers failed".to_string())?;
+    let _ = headers.set("X-Parallax-Ui", "1");
+    opts.set_headers(&headers);
+
     let req = Request::new_with_str_and_init(url, &opts)
         .map_err(|_| "building POST request failed".to_string())?;
     let resp_val = JsFuture::from(window.fetch_with_request(&req))
@@ -54,6 +58,7 @@ async fn send_json<B: Serialize, T: DeserializeOwned>(
 
     let headers = Headers::new().map_err(|_| "creating headers failed".to_string())?;
     let _ = headers.set("Accept", "application/json");
+    let _ = headers.set("X-Parallax-Ui", "1");
     if let Some(payload) = body {
         let json =
             serde_json::to_string(payload).map_err(|e| format!("encoding request body: {e}"))?;
