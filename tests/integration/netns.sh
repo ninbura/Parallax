@@ -1600,7 +1600,69 @@ PY
         || fail "(af) laptop with gui rule could not reach LAN-bound GUI"
     [ "$(curl_as $GUEST http://198.18.1.1:20568/healthz)" = BLOCKED ] \
         || fail "(af) guest reached LAN-bound GUI after personal got gui rule"
-    g grant rule remove personal gui
+
+    # #161: keep-alive connections on both the host LAN IP and the tunnel
+    # mapped gateway_address must close before `config import` returns when
+    # the GUI moves back to 127.0.0.1 (removing the Rule::Gui firewall drop
+    # while `personal` still has `all_networks` over gateway_address).
+    rm -f "$WORK/gui-ka-go" "$WORK/gui-ka-gw.ready" "$WORK/gui-ka-gw.out" \
+          "$WORK/gui-ka-laptop.ready" "$WORK/gui-ka-laptop.out"
+    start_gui_ka() { # ns, src_ip (or ""), host, port, tag
+        inns "$1" python3 - "$2" "$3" "$4" "$WORK/gui-ka-$5.ready" "$WORK/gui-ka-go" "$WORK/gui-ka-$5.out" <<'PY' &
+import os, socket, sys, time
+src, host, port, ready, go, out = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6]
+req = f"GET /healthz HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: keep-alive\r\n\r\n".encode()
+bind = (src, 0) if src else None
+s = socket.create_connection((host, port), timeout=5, source_address=bind)
+s.settimeout(5)
+s.sendall(req)
+first = b""
+while b"\r\n\r\nok" not in first:
+    chunk = s.recv(4096)
+    if not chunk:
+        break
+    first += chunk
+if not first.startswith(b"HTTP/1.1 200 OK") or not first.endswith(b"\r\n\r\nok"):
+    open(out, "w").write(f"FIRST_FAIL:{first!r}\n")
+    sys.exit(0)
+open(ready, "w").write("ready\n")
+deadline = time.monotonic() + 15
+while not os.path.exists(go) and time.monotonic() < deadline:
+    time.sleep(0.02)
+s.settimeout(2)
+try:
+    s.sendall(req)
+    second = s.recv(4096)
+    if second == b"":
+        open(out, "w").write("CLOSED\n")
+    else:
+        open(out, "w").write(f"STILL_OPEN:{second[:80]!r}\n")
+except OSError:
+    open(out, "w").write("CLOSED\n")
+finally:
+    s.close()
+PY
+    }
+    start_gui_ka gw "" 192.168.1.1 20568 gw
+    KA_GW_PID=$!
+    start_gui_ka client "$LAPTOP" 198.18.1.1 20568 laptop
+    KA_LAPTOP_PID=$!
+    for _ in $(seq 100); do
+        [ -f "$WORK/gui-ka-gw.ready" ] && [ -f "$WORK/gui-ka-laptop.ready" ] && break
+        sleep 0.05
+    done
+    [ -f "$WORK/gui-ka-gw.ready" ] && [ -f "$WORK/gui-ka-laptop.ready" ] \
+        || fail "(af) keep-alive probe did not establish before GUI rebind"
+    $P config import "$WORK/before-gui.toml" >/dev/null \
+        || fail "(af) importing before-gui.toml during keep-alive teardown check"
+    touch "$WORK/gui-ka-go"
+    wait "$KA_GW_PID" "$KA_LAPTOP_PID" || true
+    [ "$(cat "$WORK/gui-ka-gw.out" 2>/dev/null || true)" = CLOSED ] \
+        || fail "(af) host keep-alive connection survived GUI move off 192.168.1.1: $(cat "$WORK/gui-ka-gw.out" 2>/dev/null || true)"
+    [ "$(cat "$WORK/gui-ka-laptop.out" 2>/dev/null || true)" = CLOSED ] \
+        || fail "(af) tunnel keep-alive connection survived GUI move off 192.168.1.1: $(cat "$WORK/gui-ka-laptop.out" 2>/dev/null || true)"
+    [ "$(curl_as $LAPTOP http://198.18.1.1:20568/healthz)" = BLOCKED ] \
+        || fail "(af) laptop reached retired 192.168.1.1:20568 GUI immediately after move to 127.0.0.1"
 
     set_gui_listen 0.0.0.0 "$WORK/gui-open.toml"
     $P config import "$WORK/gui-open.toml" >/dev/null || fail "(af) importing gui listen=0.0.0.0"

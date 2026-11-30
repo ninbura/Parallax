@@ -47,6 +47,7 @@ const MAX_LOG_LIMIT: usize = 500;
 const MAX_ARGON2_CONCURRENT: usize = 2;
 const MAX_CONNECTIONS: usize = 64;
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const ARGON2_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const LOGIN_FREE_ATTEMPTS: u32 = 5;
 const LOGIN_BASE_BACKOFF_SECS: u64 = 5;
@@ -309,26 +310,45 @@ pub fn router(state: GuiState) -> Router {
 
 /// Serve the GUI on `listener` until `shutdown` resolves, with a bounded
 /// concurrent connection cap and HTTP/1 header read timeout.
+///
+/// When `shutdown` resolves, stops accepting immediately, drops `listener`,
+/// signals every active HTTP/1 connection to shut down gracefully, and aborts
+/// any connection still open after [`SHUTDOWN_DRAIN_TIMEOUT`] before returning.
 pub async fn serve(
     listener: TcpListener,
     state: GuiState,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    serve_with_drain_timeout(listener, state, shutdown, SHUTDOWN_DRAIN_TIMEOUT).await
+}
+
+async fn serve_with_drain_timeout(
+    listener: TcpListener,
+    state: GuiState,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    drain_timeout: Duration,
+) -> std::io::Result<()> {
     let app = router(state);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let (conn_stop_tx, _) = tokio::sync::watch::channel(false);
+    let mut conns = tokio::task::JoinSet::new();
     tokio::pin!(shutdown);
 
     loop {
         let accepted = tokio::select! {
             biased;
-            _ = &mut shutdown => return Ok(()),
+            _ = &mut shutdown => break,
+            Some(_) = conns.join_next(), if !conns.is_empty() => continue,
             res = listener.accept() => res,
         };
         let (stream, peer_addr) = match accepted {
             Ok(pair) => pair,
             Err(_) => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                continue;
+                tokio::select! {
+                    biased;
+                    _ = &mut shutdown => break,
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
+                }
             }
         };
         let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
@@ -336,8 +356,12 @@ pub async fn serve(
             continue;
         };
         let app = app.clone();
-        tokio::spawn(async move {
+        let mut conn_stop = conn_stop_tx.subscribe();
+        conns.spawn(async move {
             let _permit = permit;
+            if *conn_stop.borrow() {
+                return;
+            }
             let io = TokioIo::new(stream);
             let svc = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                 let mut app = app.clone();
@@ -349,13 +373,40 @@ pub async fn serve(
                     app.call(axum_req).await
                 }
             });
-            let _ = http1::Builder::new()
+            let conn = http1::Builder::new()
                 .header_read_timeout(HEADER_READ_TIMEOUT)
                 .timer(TokioTimer::new())
-                .serve_connection(io, svc)
-                .await;
+                .serve_connection(io, svc);
+            tokio::pin!(conn);
+            let shutdown_requested = tokio::select! {
+                biased;
+                _ = async {
+                    let _ = conn_stop.wait_for(|&stopped| stopped).await;
+                } => true,
+                _ = conn.as_mut() => false,
+            };
+            if shutdown_requested {
+                conn.as_mut().graceful_shutdown();
+                let _ = conn.await;
+            }
         });
     }
+
+    // Stop accepting immediately and release the bound socket before draining.
+    drop(listener);
+    let _ = conn_stop_tx.send(true);
+
+    if !conns.is_empty() {
+        let drained = tokio::time::timeout(drain_timeout, async {
+            while conns.join_next().await.is_some() {}
+        })
+        .await;
+        if drained.is_err() {
+            conns.abort_all();
+            while conns.join_next().await.is_some() {}
+        }
+    }
+    Ok(())
 }
 
 /// Bind a TCP listener for `addr` (`server.gui.listen:port`).
@@ -1628,5 +1679,137 @@ mod tests {
             }
             assert!(imports > 0, "expected wasm-bindgen snippet imports in glue");
         }
+    }
+
+    async fn test_gui_state(dir: &TempDir) -> GuiState {
+        let db_path = dir.path().join("parallax.db");
+        let mut store = Store::create(&db_path).await.unwrap();
+        let cfg = canonical_config();
+        store.save(&cfg).await.unwrap();
+        GuiState::new(
+            store.gui_auth(),
+            Arc::new(FakeBackend(SnapshotView {
+                config: Arc::new(cfg),
+                revision: 1,
+                apply_error: None,
+                public_ip: None,
+                names: Resolved::new(),
+                tailnet: None,
+                today: today(),
+            })),
+            "127.0.0.1:0".into(),
+            true,
+            Arc::new(SetupToken::new(None)),
+        )
+    }
+
+    /// #161: once `serve` shuts down, both the listening socket and any already
+    /// open HTTP/1 keep-alive connections must stop answering requests.
+    #[tokio::test]
+    async fn shutdown_closes_idle_keep_alive_connections_and_listener() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let dir = TempDir::new_in(&std::env::temp_dir(), "parallax-gui-ka").unwrap();
+        let state = test_gui_state(&dir).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(serve(listener, state, async move {
+            let _ = shutdown_rx.await;
+        }));
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let req = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n";
+        stream.write_all(req).await.unwrap();
+        let mut buf = [0u8; 1024];
+        let n = stream.read(&mut buf).await.unwrap();
+        let first = String::from_utf8_lossy(&buf[..n]);
+        assert!(
+            first.starts_with("HTTP/1.1 200 OK"),
+            "first request failed: {first}"
+        );
+
+        let _ = shutdown_tx.send(());
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("serve did not finish within 2s")
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            TcpStream::connect(addr).await.is_err(),
+            "listener accepted new connection after shutdown"
+        );
+
+        // Sending another request on the already-open keep-alive socket must
+        // not receive a response once `serve` has returned.
+        let write_ok = stream.write_all(req).await.is_ok();
+        if write_ok {
+            let mut reply = [0u8; 256];
+            match tokio::time::timeout(Duration::from_millis(500), stream.read(&mut reply)).await {
+                Ok(Ok(0)) | Ok(Err(_)) => {}
+                Ok(Ok(m)) => {
+                    panic!(
+                        "keep-alive connection still answered after serve() returned: {}",
+                        String::from_utf8_lossy(&reply[..m])
+                    );
+                }
+                Err(_) => panic!("keep-alive connection stayed open past serve() return"),
+            }
+        }
+    }
+
+    /// #161: a client stalled mid-request cannot hold shutdown open indefinitely;
+    /// once the drain timeout elapses, `serve` aborts the connection task and
+    /// closes the socket before returning.
+    #[tokio::test]
+    async fn shutdown_aborts_stalled_connections_after_drain_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let dir = TempDir::new_in(&std::env::temp_dir(), "parallax-gui-stall").unwrap();
+        let state = test_gui_state(&dir).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(serve_with_drain_timeout(
+            listener,
+            state,
+            async move {
+                let _ = shutdown_rx.await;
+            },
+            Duration::from_millis(150),
+        ));
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        // Incomplete HTTP/1 headers (no terminating CRLF) keep hyper waiting
+        // past graceful_shutdown() until the drain timeout forces an abort.
+        stream
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .await
+            .unwrap();
+        // Give the server task a moment to accept and start parsing headers.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let _ = shutdown_tx.send(());
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("serve did not finish after drain timeout")
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            TcpStream::connect(addr).await.is_err(),
+            "listener accepted new connection after shutdown"
+        );
+        let mut buf = [0u8; 64];
+        let res = tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf))
+            .await
+            .expect("stalled connection stayed open after serve() returned");
+        assert!(
+            matches!(res, Ok(0) | Err(_)),
+            "expected EOF/error on aborted connection, got {res:?}"
+        );
     }
 }

@@ -40,7 +40,7 @@
 //! their own, so they never delay a save.
 
 use std::io::Write as _;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,7 +52,7 @@ use parallax_core::generate::proxy::{Holders, ProxyRoutes};
 use parallax_core::headscale::{self, HostTailnet, Tailnet};
 use parallax_core::io::real::{RealFs, RealRunner};
 use parallax_core::io::System;
-use parallax_core::model::{Network, PublicIpServer, ServerConfig};
+use parallax_core::model::{GuiServer, Network, PublicIpServer, ServerConfig};
 use parallax_core::names::{self, Refreshed, Resolved};
 use parallax_core::public_ip::{self, Found};
 use parallax_core::reconcile::{self, Reconciler};
@@ -108,6 +108,10 @@ const ROUTER_BACKOFF: Duration = Duration::from_secs(900);
 const ROUTER_STOP: Duration = Duration::from_secs(45);
 /// How long a client may take to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long daemon shutdown waits for the embedded web GUI listener and its
+/// active connections to finish closing before aborting the supervisor task
+/// (longer than `parallax_gui::server`'s 2 s drain cap).
+const GUI_SHUTDOWN_WAIT: Duration = Duration::from_secs(4);
 
 // A log line nobody can read is dropped: `println!` would panic, possibly in a
 // task, leaving the rest of the daemon running without it.
@@ -315,8 +319,9 @@ async fn serve(opts: Options) -> anyhow::Result<()> {
 
     let mut engine_alive = true;
     let taps = collector::Taps::new();
+    let (gui_tx, gui_rx) = mpsc::unbounded_channel();
     let started = async {
-        let servers = start_servers(routes, &taps).await?;
+        let servers = start_servers(routes, &taps, GuiControl(gui_tx)).await?;
         let listener = bind_socket(&opts.socket)?;
         anyhow::Ok((servers, listener))
     }
@@ -332,6 +337,20 @@ async fn serve(opts: Options) -> anyhow::Result<()> {
             return Err(e);
         }
     };
+    let logs = collector::Slot::default();
+    let collecting = tokio::spawn(collector::supervise(views.clone(), Arc::clone(&logs), taps));
+    let (stop_gui, gui_stop) = watch::channel(false);
+    let setup_token = Arc::new(parallax_gui::SetupToken::new(Some(
+        opts.out.join("gui-setup.token"),
+    )));
+    let mut gui = tokio::spawn(supervise_gui(
+        views.clone(),
+        gui_auth.clone(),
+        Arc::clone(&logs),
+        Arc::clone(&setup_token),
+        gui_rx,
+        gui_stop,
+    ));
     let _ = tx.send(Msg::Serving(reloaders));
     let refresher = tokio::spawn(refresh_public_ip(tx.clone(), views.clone()));
     let names = tokio::spawn(refresh_names(tx.clone(), views.clone()));
@@ -346,19 +365,6 @@ async fn serve(opts: Options) -> anyhow::Result<()> {
         views.clone(),
         opts.tailscale_socket.clone(),
         router_stop,
-    ));
-    let logs = collector::Slot::default();
-    let collecting = tokio::spawn(collector::supervise(views.clone(), Arc::clone(&logs), taps));
-    let (stop_gui, gui_stop) = watch::channel(false);
-    let setup_token = Arc::new(parallax_gui::SetupToken::new(Some(
-        opts.out.join("gui-setup.token"),
-    )));
-    let gui = tokio::spawn(supervise_gui(
-        views.clone(),
-        gui_auth.clone(),
-        Arc::clone(&logs),
-        Arc::clone(&setup_token),
-        gui_stop,
     ));
     let server = tokio::spawn(accept(
         listener,
@@ -393,7 +399,13 @@ async fn serve(opts: Options) -> anyhow::Result<()> {
     };
     log("shutting down");
     let _ = stop_gui.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(3), gui).await;
+    if tokio::time::timeout(GUI_SHUTDOWN_WAIT, &mut gui)
+        .await
+        .is_err()
+    {
+        gui.abort();
+        let _ = gui.await;
+    }
     server.abort();
     timers.abort();
     refresher.abort();
@@ -472,10 +484,12 @@ type Servers = (
     Reloaders,
 );
 
-/// How the engine hands the running DNS server and HTTPS proxy new routes.
+/// How the engine hands the running DNS server, HTTPS proxy and web GUI new
+/// settings.
 struct Reloaders {
     dns: parallax_dns::Reload,
     proxy: parallax_proxy::Reload,
+    gui: GuiControl,
 }
 
 /// Start the HTTPS proxy and the DNS server on the routes the first apply
@@ -484,6 +498,7 @@ struct Reloaders {
 async fn start_servers(
     (routes, dns_routes): (ProxyRoutes, DnsRoutes),
     taps: &collector::Taps,
+    gui: GuiControl,
 ) -> anyhow::Result<Servers> {
     let dns = parallax_dns::Dns::new(dns_routes, 53)?.tap(taps.dns.clone());
     let listen = dns.listen();
@@ -501,6 +516,7 @@ async fn start_servers(
     let reloaders = Reloaders {
         dns: dns.reloader(),
         proxy: proxy.reloader(),
+        gui,
     };
     let dns = tokio::spawn(async move { Ok(dns.run(udp, tcp).await?) });
     let proxy = tokio::spawn(async move { Ok(proxy.run(listener).await?) });
@@ -1311,59 +1327,84 @@ impl parallax_gui::server::GuiBackend for DaemonGuiBackend {
     }
 }
 
-/// GUI bind target once the matching firewall rules are confirmed live.
-///
-/// Uses `v.applied` (not `v.config`), and pauses the listener while a saved
-/// change to `server.gui` is still waiting for its apply to finish, so the
-/// GUI never opens on a new address or port before `Rule::Gui` filtering is
-/// in place.
-fn gui_target(views: &Views) -> Option<(bool, Ipv4Addr, u16)> {
-    let guard = views.borrow();
-    let view = guard.as_ref()?;
-    let applied = view.applied.as_ref()?;
-    if applied.server.gui != view.config.server.gui {
-        return None;
-    }
-    Some((
-        applied.server.gui.enabled,
-        applied.server.gui.listen,
-        applied.server.gui.port,
-    ))
+/// Bind address of an enabled web GUI (`None` when `server.gui.enabled` is false).
+fn gui_listen_addr(gui: &GuiServer) -> Option<SocketAddrV4> {
+    gui.enabled.then(|| SocketAddrV4::new(gui.listen, gui.port))
 }
 
-/// Supervise the embedded web GUI listener (ADR 0019). Rebinds automatically
-/// when `server.gui.{enabled,listen,port}` changes and its firewall apply
-/// completes, and logs bind failures without tearing down the gateway.
+/// Commands from the engine to [`supervise_gui`], processed in FIFO order.
+enum GuiCommand {
+    /// Start serving the GUI on `addr` once its firewall rules are live.
+    Start(SocketAddrV4),
+    /// Stop accepting and close every active connection, then signal `ack`.
+    Stop(oneshot::Sender<()>),
+}
+
+/// Handle the engine uses to stop the GUI before firewall changes and start
+/// it once the new firewall is live (#161).
+#[derive(Clone)]
+struct GuiControl(mpsc::UnboundedSender<GuiCommand>);
+
+impl GuiControl {
+    fn start(&self, addr: SocketAddrV4) -> bool {
+        self.0.send(GuiCommand::Start(addr)).is_ok()
+    }
+
+    fn stop(&self) -> oneshot::Receiver<()> {
+        let (ack, rx) = oneshot::channel();
+        let _ = self.0.send(GuiCommand::Stop(ack));
+        rx
+    }
+}
+
+/// Supervise the embedded web GUI listener (ADR 0019). Driven explicitly by
+/// the engine via [`GuiControl`] so an old listener and all of its active
+/// connections close before the firewall drops the old `Rule::Gui` rule
+/// (#161), and bind failures are logged and retried without tearing down the
+/// gateway.
 async fn supervise_gui(
-    mut views: Views,
+    views: Views,
     auth: parallax_store::gui_auth::GuiAuthStore,
     logs: collector::Slot,
     setup_token: Arc<parallax_gui::SetupToken>,
+    mut cmds: mpsc::UnboundedReceiver<GuiCommand>,
     mut stop: watch::Receiver<bool>,
 ) {
     if !parallax_gui::server::HAS_BUNDLED_ASSETS {
         warn("warning: gui: built without bundled Tailwind/WASM assets; run ./dev/build-gui-assets.sh before building");
     }
-    let backend: Arc<dyn parallax_gui::server::GuiBackend> = Arc::new(DaemonGuiBackend {
-        views: views.clone(),
-        logs,
-    });
+    let backend: Arc<dyn parallax_gui::server::GuiBackend> =
+        Arc::new(DaemonGuiBackend { views, logs });
+    let mut target: Option<SocketAddrV4> = None;
     let mut last_err: Option<String> = None;
 
     loop {
         if *stop.borrow() {
             return;
         }
-        let target = gui_target(&views);
-        let Some((true, listen, port)) = target else {
+        // Drain any already-queued commands while no listener is bound so a
+        // Stop queued right behind Start is acknowledged without binding.
+        while let Ok(cmd) = cmds.try_recv() {
+            match cmd {
+                GuiCommand::Start(addr) => target = Some(addr),
+                GuiCommand::Stop(ack) => {
+                    target = None;
+                    last_err = None;
+                    let _ = ack.send(());
+                }
+            }
+        }
+        let Some(addr) = target else {
             last_err = None;
             tokio::select! {
                 biased;
                 _ = stop.changed() => return,
-                changed = views.changed() => {
-                    if changed.is_err() {
-                        return;
+                cmd = cmds.recv() => match cmd {
+                    Some(GuiCommand::Start(addr)) => target = Some(addr),
+                    Some(GuiCommand::Stop(ack)) => {
+                        let _ = ack.send(());
                     }
+                    None => return,
                 }
             }
             continue;
@@ -1385,7 +1426,29 @@ async fn supervise_gui(
             Err(e) => warn(format!("warning: gui: checking admin account: {e}")),
         }
 
-        let addr = std::net::SocketAddrV4::new(listen, port);
+        if *stop.borrow() {
+            return;
+        }
+        let mut changed_before_bind = false;
+        while let Ok(cmd) = cmds.try_recv() {
+            match cmd {
+                GuiCommand::Start(next) if next == addr => {}
+                GuiCommand::Start(next) => {
+                    target = Some(next);
+                    changed_before_bind = true;
+                }
+                GuiCommand::Stop(ack) => {
+                    target = None;
+                    last_err = None;
+                    changed_before_bind = true;
+                    let _ = ack.send(());
+                }
+            }
+        }
+        if changed_before_bind {
+            continue;
+        }
+
         let listener = match parallax_gui::server::bind(addr).await {
             Ok(l) => {
                 last_err = None;
@@ -1400,15 +1463,44 @@ async fn supervise_gui(
                 tokio::select! {
                     biased;
                     _ = stop.changed() => return,
-                    _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                    changed = views.changed() => {
-                        if changed.is_err() {
-                            return;
+                    cmd = cmds.recv() => match cmd {
+                        Some(GuiCommand::Start(next)) => target = Some(next),
+                        Some(GuiCommand::Stop(ack)) => {
+                            target = None;
+                            last_err = None;
+                            let _ = ack.send(());
                         }
-                    }
+                        None => return,
+                    },
+                    _ = tokio::time::sleep(Duration::from_secs(5)) => {}
                 }
                 continue;
             }
+        };
+
+        // If a Stop or different Start arrived while `bind` was running, drop
+        // the socket immediately before acknowledging or looping.
+        let mut listener = Some(listener);
+        if *stop.borrow() {
+            return;
+        }
+        while let Ok(cmd) = cmds.try_recv() {
+            match cmd {
+                GuiCommand::Start(next) if next == addr => {}
+                GuiCommand::Start(next) => {
+                    listener.take();
+                    target = Some(next);
+                }
+                GuiCommand::Stop(ack) => {
+                    listener.take();
+                    target = None;
+                    last_err = None;
+                    let _ = ack.send(());
+                }
+            }
+        }
+        let Some(listener) = listener else {
+            continue;
         };
 
         log(format!("gui: listening on http://{addr}"));
@@ -1417,33 +1509,38 @@ async fn supervise_gui(
             auth.clone(),
             Arc::clone(&backend),
             addr.to_string(),
-            listen.is_loopback(),
+            addr.ip().is_loopback(),
             Arc::clone(&setup_token),
         );
-        let mut server = tokio::spawn(parallax_gui::server::serve(listener, state, async move {
+        let serve_fut = parallax_gui::server::serve(listener, state, async move {
             let _ = shutdown_rx.await;
-        }));
+        });
+        tokio::pin!(serve_fut);
 
-        let current = Some((true, listen, port));
         let mut server_finished = false;
+        let mut stop_ack: Option<oneshot::Sender<()>> = None;
         let exiting = loop {
             tokio::select! {
                 biased;
                 _ = stop.changed() => break true,
-                changed = views.changed() => {
-                    if changed.is_err() {
-                        break true;
-                    }
-                    if gui_target(&views) != current {
+                cmd = cmds.recv() => match cmd {
+                    Some(GuiCommand::Start(next)) if next == addr => {}
+                    Some(GuiCommand::Start(next)) => {
+                        target = Some(next);
                         break false;
                     }
-                }
-                res = &mut server => {
+                    Some(GuiCommand::Stop(ack)) => {
+                        target = None;
+                        last_err = None;
+                        stop_ack = Some(ack);
+                        break false;
+                    }
+                    None => break true,
+                },
+                res = &mut serve_fut => {
                     server_finished = true;
-                    match res {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => warn(format!("warning: gui: server exited: {e}")),
-                        Err(e) => warn(format!("warning: gui: task failed: {e}")),
+                    if let Err(e) = res {
+                        warn(format!("warning: gui: server exited: {e}"));
                     }
                     break false;
                 }
@@ -1452,12 +1549,12 @@ async fn supervise_gui(
 
         if !server_finished {
             let _ = shutdown_tx.send(());
-            if tokio::time::timeout(Duration::from_secs(2), &mut server)
-                .await
-                .is_err()
-            {
-                server.abort();
+            if let Err(e) = serve_fut.await {
+                warn(format!("warning: gui: server exited: {e}"));
             }
+        }
+        if let Some(ack) = stop_ack {
+            let _ = ack.send(());
         }
         if exiting {
             return;
@@ -1466,6 +1563,15 @@ async fn supervise_gui(
             tokio::select! {
                 biased;
                 _ = stop.changed() => return,
+                cmd = cmds.recv() => match cmd {
+                    Some(GuiCommand::Start(next)) => target = Some(next),
+                    Some(GuiCommand::Stop(ack)) => {
+                        target = None;
+                        last_err = None;
+                        let _ = ack.send(());
+                    }
+                    None => return,
+                },
                 _ = tokio::time::sleep(Duration::from_secs(2)) => {}
             }
         }
@@ -1631,6 +1737,16 @@ struct Engine {
     /// The DNS server has confirmed `dns_routes`: no query under older
     /// routes is still to reply.
     dns_confirmed: bool,
+    /// The address the web GUI supervisor was told to serve, or `None` while
+    /// stopped (disabled, paused for a firewall change, or before startup).
+    gui_served: Option<SocketAddrV4>,
+    /// Whether the web GUI supervisor has confirmed `gui_served`: if a stop
+    /// timed out, the next apply waits for confirmation again before touching
+    /// the firewall (#161).
+    gui_confirmed: bool,
+    /// The web GUI listen address the last successful firewall apply covers,
+    /// handed to the supervisor when [`Msg::Serving`] arrives after startup.
+    applied_gui: Option<SocketAddrV4>,
     /// Why the last public IP lookup failed, so the same failure is
     /// logged once, not every 5 minutes.
     public_ip_problems: Option<Vec<String>>,
@@ -1658,6 +1774,66 @@ const PROXY_TAKES: Duration = Duration::from_secs(10);
 /// The same for the DNS server (its own wait for queries under the old
 /// routes is shorter).
 const DNS_TAKES: Duration = Duration::from_secs(8);
+/// How long an apply waits for the web GUI listener and its active HTTP/1
+/// connections to close before changing the firewall (its own drain timeout
+/// is 2 s).
+const GUI_STOPS: Duration = Duration::from_secs(5);
+
+/// Before the apply writes or changes anything, like [`narrow_proxy`] and
+/// [`narrow_dns`]: when `[server.gui]` is disabled or moves to another
+/// address or port, stop the old GUI listener and close every active
+/// connection before the firewall removes the old `Rule::Gui` drop rule
+/// (issue #161). If the supervisor doesn't confirm in time, the apply stops
+/// before anything else has changed.
+fn narrow_gui(
+    rt: &tokio::runtime::Runtime,
+    gui: Option<&GuiControl>,
+    served: &mut Option<SocketAddrV4>,
+    confirmed: &mut bool,
+    new: Option<SocketAddrV4>,
+) -> anyhow::Result<()> {
+    let Some(gui) = gui else {
+        return Ok(());
+    };
+    if *confirmed && (served.is_none() || *served == new) {
+        return Ok(());
+    }
+    let stopped = gui.stop();
+    *served = None;
+    *confirmed = false;
+    const LEFT: &str =
+        "the firewall and WireGuard weren't changed, and the next try waits for the web GUI again";
+    match rt.block_on(async { tokio::time::timeout(GUI_STOPS, stopped).await }) {
+        Ok(Ok(())) => {
+            *confirmed = true;
+            Ok(())
+        }
+        Ok(Err(_)) => {
+            bail!("the web GUI supervisor has stopped; the firewall and WireGuard weren't changed")
+        }
+        Err(_) => bail!(
+            "the web GUI didn't stop within {} s; {LEFT}",
+            GUI_STOPS.as_secs()
+        ),
+    }
+}
+
+/// After a good apply: start the GUI on `new` if enabled and not already
+/// serving there. Bind failures are logged by [`supervise_gui`] without
+/// failing the apply (ADR 0019).
+fn widen_gui(gui: &GuiControl, served: &mut Option<SocketAddrV4>, new: Option<SocketAddrV4>) {
+    let Some(addr) = new else {
+        return;
+    };
+    if *served == Some(addr) {
+        return;
+    }
+    if gui.start(addr) {
+        *served = Some(addr);
+    } else {
+        warn("warning: gui: supervisor is not running; could not start listener");
+    }
+}
 
 /// Before the apply writes or changes anything, like [`narrow_proxy`]: the
 /// DNS server answers each member only what both its routes `served` and
@@ -1955,6 +2131,9 @@ impl Engine {
             dns_routes: None,
             // Likewise.
             dns_confirmed: true,
+            gui_served: None,
+            gui_confirmed: true,
+            applied_gui: None,
             backups,
             public_ip_problems: None,
             public_ip_saved: true,
@@ -2049,7 +2228,10 @@ impl Engine {
                 }
                 Msg::Tick => tick = true,
                 Msg::BackupTick => backup_due = true,
-                Msg::Serving(reloaders) => self.servers = Some(reloaders),
+                Msg::Serving(reloaders) => {
+                    widen_gui(&reloaders.gui, &mut self.gui_served, self.applied_gui);
+                    self.servers = Some(reloaders);
+                }
                 // A save changed the inputs, or looked itself, while this
                 // lookup ran: the lookup for the new ones is already on its way.
                 Msg::PublicIp(asked, _) if asked != lookup_inputs(&self.view) => {}
@@ -2112,8 +2294,16 @@ impl Engine {
         let today = crate::today();
         let mut made = None;
         let (servers, rt) = (&self.servers, &self.rt);
-        let (served, dns_served) = (&mut self.proxy_routes, &mut self.dns_routes);
-        let (confirmed, dns_confirmed) = (&mut self.proxy_confirmed, &mut self.dns_confirmed);
+        let (served, dns_served, gui_served) = (
+            &mut self.proxy_routes,
+            &mut self.dns_routes,
+            &mut self.gui_served,
+        );
+        let (confirmed, dns_confirmed, gui_confirmed) = (
+            &mut self.proxy_confirmed,
+            &mut self.dns_confirmed,
+            &mut self.gui_confirmed,
+        );
         let (holders, applied_proxy) = (&self.holders, self.applied_proxy.as_ref());
         let mut headscale = None;
         let applied = crate::apply_config(
@@ -2132,6 +2322,7 @@ impl Engine {
                 );
                 let new_dns = generate::dns::build(model);
                 let new_holders = Holders::of(model);
+                let new_gui = gui_listen_addr(&model.config().server.gui);
                 narrow_proxy(
                     rt,
                     servers.as_ref().map(|s| &s.proxy),
@@ -2146,6 +2337,13 @@ impl Engine {
                     dns_served,
                     dns_confirmed,
                     &new_dns,
+                )?;
+                narrow_gui(
+                    rt,
+                    servers.as_ref().map(|s| &s.gui),
+                    gui_served,
+                    gui_confirmed,
+                    new_gui,
                 )?;
                 made = Some((new, new_dns, new_holders, checked));
                 headscale = Some((
@@ -2207,6 +2405,10 @@ impl Engine {
                 // What the activity log attributes by from now on.
                 self.view.applied = Some(Arc::clone(&self.view.config));
                 self.view.applied_tailnet = self.view.tailnet.clone();
+                self.applied_gui = gui_listen_addr(&self.view.config.server.gui);
+                if let Some(servers) = &self.servers {
+                    widen_gui(&servers.gui, &mut self.gui_served, self.applied_gui);
+                }
                 failed.extend(applied.held_back.map(|e| {
                     anyhow!(
                         "{e}; proxied access the last apply didn't give waits until that's fixed"
@@ -3396,5 +3598,287 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("stopped"), "{err}");
+    }
+
+    fn running_gui(
+        rt: &tokio::runtime::Runtime,
+        dir: &TempDir,
+    ) -> (
+        GuiControl,
+        watch::Sender<Option<View>>,
+        watch::Sender<bool>,
+        JoinHandle<()>,
+    ) {
+        let db_path = dir.path().join("parallax.db");
+        let auth = rt.block_on(async {
+            let mut store = Store::create(&db_path).await.unwrap();
+            let cfg = parallax_core::testing::canonical_config();
+            store.save(&cfg).await.unwrap();
+            store.gui_auth()
+        });
+        let (publish, views) = watch::channel(None);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let setup_token = Arc::new(parallax_gui::SetupToken::new(None));
+        let logs = collector::Slot::default();
+        let task = rt.spawn(supervise_gui(
+            views,
+            auth,
+            logs,
+            setup_token,
+            cmd_rx,
+            stop_rx,
+        ));
+        (GuiControl(cmd_tx), publish, stop_tx, task)
+    }
+
+    fn free_loopback_v4() -> SocketAddrV4 {
+        let sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        match sock.local_addr().unwrap() {
+            std::net::SocketAddr::V4(v4) => v4,
+            std::net::SocketAddr::V6(_) => unreachable!("bound on IPv4"),
+        }
+    }
+
+    fn wait_connect(addr: SocketAddrV4) -> std::net::TcpStream {
+        for _ in 0..100 {
+            if let Ok(s) = std::net::TcpStream::connect(addr) {
+                return s;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("GUI did not start listening on {addr} in time");
+    }
+
+    /// #161: before an apply changes the firewall for a disabled or moved GUI,
+    /// `narrow_gui` waits for the old listener and every active HTTP/1
+    /// keep-alive connection to close.
+    #[test]
+    fn gui_stops_and_closes_keep_alive_before_apply_changes_firewall() {
+        use std::io::{Read as _, Write as _};
+
+        let dir = TempDir::new_in(&std::env::temp_dir(), "parallax-daemon-gui").unwrap();
+        let gui_rt = tokio::runtime::Runtime::new().unwrap();
+        let (ctl, _publish, stop_tx, task) = running_gui(&gui_rt, &dir);
+        let addr1 = free_loopback_v4();
+        let mut served = None;
+        let mut confirmed = true;
+
+        widen_gui(&ctl, &mut served, Some(addr1));
+        assert_eq!(served, Some(addr1));
+
+        let mut ka = wait_connect(addr1);
+        ka.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let req = b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n";
+        ka.write_all(req).unwrap();
+        let mut buf = [0u8; 512];
+        let n = ka.read(&mut buf).unwrap();
+        assert!(
+            String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 200 OK"),
+            "first keep-alive request failed"
+        );
+
+        // Disable GUI: `narrow_gui` must not return until the socket and
+        // keep-alive connection are already closed.
+        narrow_gui(&engine_rt(), Some(&ctl), &mut served, &mut confirmed, None).unwrap();
+        assert_eq!(served, None);
+        assert!(confirmed);
+        assert!(
+            std::net::TcpStream::connect(addr1).is_err(),
+            "old GUI listener still accepted connections after narrow_gui"
+        );
+        if ka.write_all(req).is_ok() {
+            let mut reply = [0u8; 256];
+            if let Ok(m) = ka.read(&mut reply) {
+                assert_eq!(
+                    m,
+                    0,
+                    "keep-alive connection still answered after narrow_gui: {}",
+                    String::from_utf8_lossy(&reply[..m])
+                );
+            }
+        }
+
+        // Rebind to a second port, then move back: `narrow_gui` closes the
+        // retired port immediately too.
+        let addr2 = free_loopback_v4();
+        widen_gui(&ctl, &mut served, Some(addr2));
+        let _conn2 = wait_connect(addr2);
+        narrow_gui(
+            &engine_rt(),
+            Some(&ctl),
+            &mut served,
+            &mut confirmed,
+            Some(addr1),
+        )
+        .unwrap();
+        assert_eq!(served, None);
+        assert!(confirmed);
+        assert!(
+            std::net::TcpStream::connect(addr2).is_err(),
+            "rebound GUI listener still accepted connections after narrow_gui"
+        );
+
+        let _ = stop_tx.send(true);
+        let _ = gui_rt.block_on(task);
+    }
+
+    /// #161: an unchanged GUI (or enabling from disabled) is not stopped by
+    /// `narrow_gui`.
+    #[test]
+    fn unchanged_gui_is_not_stopped_by_narrow_gui() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        drop(rx);
+        let stopped_ctl = GuiControl(tx);
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 20568);
+
+        let mut served = Some(addr);
+        let mut confirmed = true;
+        narrow_gui(
+            &engine_rt(),
+            Some(&stopped_ctl),
+            &mut served,
+            &mut confirmed,
+            Some(addr),
+        )
+        .unwrap();
+        assert_eq!(served, Some(addr));
+        assert!(confirmed);
+
+        // Disabled -> enabled: nothing running to stop before apply.
+        let mut served = None;
+        let mut confirmed = true;
+        narrow_gui(
+            &engine_rt(),
+            Some(&stopped_ctl),
+            &mut served,
+            &mut confirmed,
+            Some(addr),
+        )
+        .unwrap();
+        assert_eq!(served, None);
+        assert!(confirmed);
+    }
+
+    /// #161: if the GUI supervisor has stopped while an old listener was
+    /// running, `narrow_gui` refuses to let the apply touch the firewall and
+    /// keeps `confirmed = false` so retries wait again.
+    #[test]
+    fn stopped_gui_supervisor_stops_apply_before_firewall_changes() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        drop(rx);
+        let stopped_ctl = GuiControl(tx);
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 20568);
+
+        let mut served = Some(addr);
+        let mut confirmed = true;
+        let err = narrow_gui(
+            &engine_rt(),
+            Some(&stopped_ctl),
+            &mut served,
+            &mut confirmed,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("the web GUI supervisor has stopped"), "{err}");
+        assert!(err.contains("weren't changed"), "{err}");
+        assert_eq!(served, None);
+        assert!(!confirmed);
+
+        // Unconfirmed: retrying with `served == None` still asks and fails.
+        narrow_gui(
+            &engine_rt(),
+            Some(&stopped_ctl),
+            &mut served,
+            &mut confirmed,
+            None,
+        )
+        .unwrap_err();
+    }
+
+    /// #161: if the GUI is stuck in its bind-retry backoff on an occupied
+    /// port, `narrow_gui` cancels it immediately rather than waiting 5 s.
+    #[test]
+    fn bind_retry_stops_immediately_on_narrow_gui() {
+        let dir = TempDir::new_in(&std::env::temp_dir(), "parallax-daemon-gui-retry").unwrap();
+        let gui_rt = tokio::runtime::Runtime::new().unwrap();
+        let (ctl, _publish, stop_tx, task) = running_gui(&gui_rt, &dir);
+
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let std::net::SocketAddr::V4(addr) = held.local_addr().unwrap() else {
+            unreachable!("bound on IPv4")
+        };
+        let mut served = None;
+        let mut confirmed = true;
+        widen_gui(&ctl, &mut served, Some(addr));
+        std::thread::sleep(Duration::from_millis(80));
+
+        let start = std::time::Instant::now();
+        narrow_gui(&engine_rt(), Some(&ctl), &mut served, &mut confirmed, None).unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "narrow_gui waited for bind-retry sleep ({:?})",
+            start.elapsed()
+        );
+        assert_eq!(served, None);
+        assert!(confirmed);
+
+        drop(held);
+        let _ = stop_tx.send(true);
+        let _ = gui_rt.block_on(task);
+    }
+
+    /// #161: after `narrow_gui` pauses the GUI for a firewall change that
+    /// fails, reverting the saved view back to the old GUI address does not
+    /// rebind it until `widen_gui` confirms a successful apply.
+    #[test]
+    fn failed_apply_does_not_restart_gui_until_widen_gui() {
+        let dir = TempDir::new_in(&std::env::temp_dir(), "parallax-daemon-gui-fail").unwrap();
+        let gui_rt = tokio::runtime::Runtime::new().unwrap();
+        let (ctl, publish, stop_tx, task) = running_gui(&gui_rt, &dir);
+        let addr = free_loopback_v4();
+        let mut served = None;
+        let mut confirmed = true;
+
+        widen_gui(&ctl, &mut served, Some(addr));
+        drop(wait_connect(addr));
+
+        narrow_gui(&engine_rt(), Some(&ctl), &mut served, &mut confirmed, None).unwrap();
+        assert!(std::net::TcpStream::connect(addr).is_err());
+
+        // Publish a view whose `config` and `applied` both name `addr`
+        // (simulating a reverted save after a failed apply): the supervisor
+        // must stay stopped because only `widen_gui` starts it again.
+        let mut cfg = parallax_core::testing::canonical_config();
+        cfg.server.gui.enabled = true;
+        cfg.server.gui.listen = *addr.ip();
+        cfg.server.gui.port = addr.port();
+        let cfg = Arc::new(cfg);
+        publish.send_replace(Some(View {
+            config: Arc::clone(&cfg),
+            revision: 2,
+            apply_error: Some("simulated apply failure".into()),
+            applied: Some(cfg),
+            public_ip: None,
+            public_ip_set: 0,
+            names: Resolved::new(),
+            names_set: 0,
+            tailnet: None,
+            applied_tailnet: None,
+            host_tailnet: HostTailnet::default(),
+            headscale: None,
+        }));
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            std::net::TcpStream::connect(addr).is_err(),
+            "GUI restarted before widen_gui after a failed apply"
+        );
+
+        widen_gui(&ctl, &mut served, Some(addr));
+        drop(wait_connect(addr));
+
+        let _ = stop_tx.send(true);
+        let _ = gui_rt.block_on(task);
     }
 }
