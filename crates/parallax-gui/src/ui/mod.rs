@@ -131,12 +131,16 @@ fn AppShell(
                     {
                         auth.set(Some(_new_status));
                         spawn(async move {
-                            if let Ok(snap) = crate::client::get_json::<DashboardSnapshot>("/api/snapshot").await {
-                                if let Some(first) = snap.peers.first() {
-                                    selected_peer.set(Some(first.name.clone()));
-                                    selected_node.set(Some(format!("peer:{}", first.name)));
+                            match crate::client::get_json::<DashboardSnapshot>("/api/snapshot").await
+                            {
+                                Ok(snap) => {
+                                    if let Some(first) = snap.peers.first() {
+                                        selected_peer.set(Some(first.name.clone()));
+                                        selected_node.set(Some(format!("peer:{}", first.name)));
+                                    }
+                                    snapshot.set(Some(snap));
                                 }
-                                snapshot.set(Some(snap));
+                                Err(e) => error_banner.set(Some(e)),
                             }
                         });
                     }
