@@ -3933,7 +3933,7 @@ mod tests {
         let stopped = ctl.stop();
         assert!(ctl.start(addr));
         engine_rt()
-            .block_on(tokio::time::timeout(Duration::from_secs(2), stopped))
+            .block_on(async { tokio::time::timeout(Duration::from_secs(2), stopped).await })
             .expect("stop ack timed out")
             .unwrap();
         drop(wait_connect(addr));
