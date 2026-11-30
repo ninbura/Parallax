@@ -1,0 +1,31 @@
+Parallax Brand Assets License
+
+Copyright (c) 2026 Briton Baker.
+Created for the Parallax project.
+
+The visual brand assets in this directory (Bead mascot, logos, wordmarks,
+icons, and preview images) and the Parallax name are NOT licensed under
+the MIT or Apache-2.0 licenses that govern the Parallax source code. All
+rights are reserved, except as stated below.
+
+Permitted uses (without prior permission):
+- Packaging and distributing official Parallax releases — unmodified, or
+  with minimal distribution/security patches that do not alter
+  user-facing functionality — using the Parallax name and official icons
+  (e.g., Linux distro packages, AUR, Homebrew, Nix, container images).
+- Referring to Parallax accurately in documentation, articles,
+  screenshots, or links, provided it does not imply official endorsement.
+
+Not permitted (without prior written permission from the Parallax
+maintainers and brand owner):
+- Distributing a fork or modified version of Parallax under the Parallax
+  name or using the Bead mascot, logos, or icons. Forks are welcome under
+  the code license, but must use a different name and replace the brand
+  assets.
+- Using the Parallax name or brand assets in a way that suggests official
+  affiliation or endorsement.
+
+Notes:
+- Build scripts in this directory (such as build.sh) remain dual-licensed
+  under MIT or Apache-2.0, like the rest of the repository.
+- The wordmark uses Allo by Josh Puckett (SIL Open Font License 1.1).

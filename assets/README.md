@@ -1,106 +1,90 @@
-# Parallax Brand Assets
+# Parallax brand assets
 
-Parallax is a Linux VPN gateway in Rust that puts WireGuard and Tailscale (via self-hosted Headscale) behind one access model. It remaps home subnets to avoid address collisions, rewrites DNS to match, and enforces per-peer grants in the gateway firewall.
+Parallax's mascot is **Bead**, a chrome sphere whose two eyes are laser beams: one machine, seen along two routes. The mark is Bead high on the right with each beam swept toward you; the wordmark draws the double l as two pills, one dropped and one standing, with "ax" stepped up.
 
-This folder holds Parallax's logo, icons, and README banner. Creative direction is completely yours: the look, colours, typeface, mood, and how the pieces relate. This brief only sets out what the project needs and the technical constraints.
+## Files
 
-## Products
+### `brand/`
 
-Two products need to be told apart:
+| File | What it's for |
+| --- | --- |
+| `mark.svg` | The mark in colour on its dark plate. One file for dark and light backgrounds. |
+| `mark-mono.svg` | The mark in one colour, cut out of the plate. Uses `currentColor`. |
+| `lockup-dark.svg`, `lockup-light.svg` | Mark and `Parallax` wordmark side by side, for dark and light backgrounds. |
+| `lockup-stacked-dark.svg`, `lockup-stacked-light.svg` | The mark centred above the wordmark, for square spaces. |
+| `wordmark-dark.svg`, `wordmark-light.svg` | The wordmark alone. |
+| `social-preview.png` | 1280×640 link preview card (upload in the repo's Settings → Social preview). Also the image at the top of `README.md`. |
+| `avatar.png` | 1024×1024 avatar for the GitHub org and GHCR. Key shapes sit clear of the corners for circle crops. |
 
-- **Gateway** — the Linux server (`parallax daemon`), a planned built-in web GUI (Dioxus), Docker images on GHCR, and `.deb` and Arch packages.
-- **Desktop client** — a planned GPUI tray app for Linux, macOS, and Windows.
+### `gateway/` (web GUI)
 
-Whether those are two distinct icons or one mark with a colour variation is your call. Phones and TVs use the official Tailscale and WireGuard apps, so no mobile app icons are needed.
+| File | What it's for |
+| --- | --- |
+| `favicon.ico`, `favicon-32.png`, `favicon-180.png` | The favicon: Bead in 3D facing forward, on a transparent background, with each size drawn on its own (16, 32 and 48 px in the ICO). Link these first. |
+| `favicon.svg` | Vector fallback: the Glow drawing (chrome Bead, red laser beams), the same art as the Mac icon's vector version. |
+| `apple-touch-icon.png` | iPhone home screen: 180×180, opaque, square corners. The 3D Bead, framed like the avatar. |
+| `icon-192.png`, `icon-512.png` | Installed web app (PWA) icons, the same 3D Bead. |
+| `icon-maskable-512.png` | Maskable PWA icon, full bleed, Bead near the middle so circle and squircle crops keep him whole. |
+| `icon.svg`, `icon-maskable.svg` | Flat vector versions, if a vector app icon is ever needed. |
+| `favicon-<state>.svg`, `favicon-<state>-32.png` | Favicon for each gateway state, to swap in the tab: `connected`, `connecting` (second beam in bars), `disconnected` (Bead, eyes open) and `attention` (ring with a red dot). Same shapes as the tray icons. |
 
-### Preferences (not rules)
+The gateway uses Bead with grey beams; the desktop client uses red. That is how the two products are told apart.
 
-- No letters or words in the mark.
-- Reads at 16 px and works large.
-- Avoid anything that looks like a crosshair, scope, or weapon sight.
-- Works on dark backgrounds as well as light.
+### `client/` (desktop app)
 
-### Tagline (optional)
+| File | What it's for |
+| --- | --- |
+| `app.svg` | App icon master: Bead in chrome with red laser beams. |
+| `app-macos-1024.png`, `app-macos.icns` | Mac app icon: the 3D Bead on Apple's 824 grid (16–1024 px in the `.icns`). |
+| `app-macos.svg`, `app-macos-glow-1024.png` | The same icon drawn from `app.svg`, if a vector-only Mac icon is preferred. |
+| `app-windows.ico` | 16, 20, 24, 32, 40, 48, 64 and 256 px. |
+| `app-linux-<size>.png` | `hicolor` sizes 16–512. `app-linux-symbolic.svg` is the one-colour symbolic icon. |
+| `alt-icons/app-<name>-1024.png` | Optional alternate app icons for an icon picker: `glow`, `flat`, `close-up`, `asleep`, `winter`. Full-bleed 1024 squares; the OS adds the corner mask. The default stays `app-macos-1024.png`. |
+| `icon-composer/` | Optional: flat layers for Apple's Icon Composer (Liquid Glass). See its README. |
 
-Use it, adapt it, or leave it out:
+### `client/tray/`
 
-- Primary: "Collision-free networking and scoped guest access, without the headache."
-- Secondary: "WireGuard + Headscale gateway · Rust · Docker"
+States: `connected` (both beams), `connecting` (one beam, the other drawn in bars), `disconnected` (Bead, eyes open, no beams) and `attention` (Bead as a ring). They differ by shape, so the macOS template images work in one colour.
 
-## Deliverables
+| Pattern | What it's for |
+| --- | --- |
+| `tray-<state>.svg` | Masters, black on transparent. |
+| `tray-<state>-macos.png`, `@2x.png` | Menu bar template images, 18 and 36 px, black and alpha only. |
+| `tray-<state>-windows-dark.ico`, `-light.ico` | Notification area, 16–48 px. |
+| `tray-<state>-linux-dark.svg`, `-light.svg`, and `-<size>.png` | System tray, 16–48 px. |
 
-Expected layout is under `assets/` in three folders: `assets/brand/`, `assets/gateway/`, and `assets/client/` (including `assets/client/tray/`). Use lower-case, hyphenated names that state the asset and variant (e.g. `mark-mono.svg`, `banner-dark.svg`, `tray-connected-macos@2x.png`). If a different layout fits the files better, propose it in the PR.
+### `source/`
 
-Variant naming: `-dark` means for dark backgrounds or themes, and `-light` means for light backgrounds or themes.
+`bead.js` draws Bead live with WebGL (no dependencies), the same renderer as the brand page; `index.html` is a demo of his four states. See `source/README.md`.
 
-### 1. Mark and logo (`assets/brand/`)
+## Colours
 
-- [ ] `assets/brand/mark-dark.svg` and `assets/brand/mark-light.svg` — full-colour mark alone as master SVGs (use a single `assets/brand/mark.svg` if one file works on both backgrounds).
-- [ ] `assets/brand/mark-mono.svg` — single-colour mark (add `mark-mono-dark.svg` and `mark-mono-light.svg` if you prefer fixed colours over `currentColor`).
-- [ ] `assets/brand/lockup-dark.svg` and `assets/brand/lockup-light.svg` — mark plus `Parallax` wordmark for dark and light backgrounds.
+| Name | Hex |
+| --- | --- |
+| Bead grey | `#D9D9D9` |
+| Laser red | `#FF3B26` |
+| Laser hot (beam core) | `#FFD9C8` |
+| Plate | `#161517` (gradient from `#1C1D1F`) |
+| Near-black | `#0B0C0E` |
+| Ink on dark | `#ECEEF2` |
+| Ink on light | `#111214` |
 
-### 2. README banner (`assets/brand/` and `README.md`)
+## Type
 
-- [ ] `assets/brand/banner-dark.svg` and `assets/brand/banner-light.svg` — wide banner (roughly 1280×320, exact ratio up to you) for GitHub dark and light themes. SVG is preferred; if the design uses effects GitHub's SVG renderer drops, supply 2x PNGs instead (`banner-dark.png` and `banner-light.png`, e.g. 2560×640).
-- [ ] Edit `README.md` to replace the plain `# Parallax` heading at the top with the `<picture>` block below, leaving the rest of `README.md` unchanged:
+The wordmark is set in **Allo** by Josh Puckett, at weight 850 and roundness 45, under the [SIL Open Font License 1.1](https://openfontlicense.org). The letters are converted to outlines in every SVG, so no font is needed.
 
-~~~html
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banner-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/brand/banner-light.svg">
-  <img alt="Parallax" src="assets/brand/banner-light.svg">
-</picture>
-~~~
+## Building
 
-### 3. GitHub social preview and avatar (`assets/brand/`)
+`build.sh` regenerates every PNG and ICO that has an SVG master (the `.icns` is a 3D render, below). It needs `rsvg-convert` and ImageMagick (6 or 7); `oxipng` is optional and only shrinks the files. The install lines are at the top of the script. The committed PNGs were rasterised in Chrome, so a rebuild with librsvg gives the glow app icon slightly sharper beams; the tray icons come out the same.
 
-- [ ] `assets/brand/social-preview.png` — 1280×640 PNG, under 1 MB, with important content inside a 40 px safe margin on all sides. The file lives in the repo and the maintainer uploads it in repo settings.
-- [ ] `assets/brand/avatar.png` — square PNG, at least 500×500 (1024×1024 recommended), for the GitHub org and GHCR. Keep key shapes clear of the extreme corners in case a platform crops to a circle or rounded square.
+Eleven files are renders of Bead in 3D rather than drawings, so they have no SVG master: `brand/avatar.png`, `brand/social-preview.png`, `client/app-macos-1024.png`, `client/app-macos.icns`, the favicons `gateway/favicon.ico`, `favicon-32.png` and `favicon-180.png`, and the gateway app icons `apple-touch-icon.png`, `icon-192.png`, `icon-512.png` and `icon-maskable-512.png`. The alternate app icons `client/alt-icons/app-*-1024.png` have no SVG master either: they come from the brand page, and Winter is a Blender render. The 3D ones are stored as dithered 256-colour PNGs, because their film grain doesn't compress losslessly.
 
-### 4. Gateway web GUI favicons and icon (`assets/gateway/`)
+`client/app-linux-symbolic.svg` is a single flattened path (GTK recolours symbolic icons and can't take a `<mask>`). `flatten_symbolic.py` rebuilds it; it needs shapely (`apt install python3-shapely`).
 
-- [ ] `assets/gateway/favicon.svg` — scalable SVG favicon.
-- [ ] `assets/gateway/favicon.ico` — multi-size ICO containing 16, 32, and 48 px.
-- [ ] `assets/gateway/apple-touch-icon.png` — 180×180 PNG with an opaque background and square corners (iOS turns transparency black and applies its own rounding).
-- [ ] `assets/gateway/icon-192.png` and `assets/gateway/icon-512.png` — 192×192 and 512×512 PWA icons.
-- [ ] `assets/gateway/icon-maskable-512.png` — 512×512 maskable PWA icon with a full-bleed opaque background and key artwork inside the centered 80% safe circle (~410 px diameter).
-- [ ] `assets/gateway/gateway.svg` and `assets/gateway/gateway-512.png` — only if the gateway gets its own icon distinct from the main mark, for docs and the web GUI header (add `-dark`/`-light` variants if needed).
+## License
 
-### 5. Desktop client app icon (`assets/client/`)
+The Parallax name and the brand assets in this directory are not covered by the code license; see [`LICENSE`](LICENSE). `build.sh` and `flatten_symbolic.py` stay `MIT OR Apache-2.0`, like the rest of the repository.
 
-- [ ] **SVG master(s):** `assets/client/app.svg` (plus `assets/client/app-macos.svg` if the macOS plate differs from Linux/Windows).
-- [ ] **macOS:** `assets/client/app-macos-1024.png` (1024×1024 master PNG) and `assets/client/app-macos.icns` (16, 32, 64, 128, 256, 512, 1024 px). Follow Apple's macOS icon grid (~824×824 rounded square centered on a transparent 1024×1024 canvas, ~100 px padding) so it matches other Dock icons. Optional: dark and tinted appearances as separate 1024×1024 PNGs (e.g. `app-macos-dark-1024.png`, `app-macos-tinted-1024.png`), since `.icns` only holds one appearance.
-- [ ] **Windows:** `assets/client/app-windows.ico` containing 16, 20, 24, 32, 40, 48, 64, and 256 px (PNG-compressed at 256 px).
-- [ ] **Linux (`hicolor`):** `assets/client/app-linux.svg` (scalable SVG; omit if identical to `app.svg`), PNGs `assets/client/app-linux-<size>.png` at 16, 22, 24, 32, 48, 64, 128, 256, and 512 px, and `assets/client/app-linux-symbolic.svg` (single-colour symbolic icon on a 16×16 `viewBox`).
+## Credit
 
-### 6. Desktop client tray and menu bar icons (`assets/client/tray/`)
-
-Required states: `connected`, `disconnected`, and `attention` (error or login needed). Optional: `connecting`, if the design allows. How states are shown is your call.
-
-Replace `<state>` below with each state name:
-
-- [ ] **SVG masters:** `assets/client/tray/tray-<state>.svg` (plus `-dark`/`-light` masters where needed).
-- [ ] **macOS menu bar:** `assets/client/tray/tray-<state>-macos.png` (18×18 px, 1x) and `tray-<state>-macos@2x.png` (36×36 px, 2x). Export as template images using black (`#000000`) and alpha only so macOS can tint them for light and dark menu bars. Because template images ignore RGB colour, distinguish `attention` by shape in template mode — or provide non-template `-dark` and `-light` PNGs if `attention` uses colour.
-- [ ] **Windows notification area:** `assets/client/tray/tray-<state>-windows-dark.ico` and `tray-<state>-windows-light.ico`, each containing 16, 20, 24, 32, 40, and 48 px (100%–300% DPI).
-- [ ] **Linux system tray:** `assets/client/tray/tray-<state>-linux-dark.svg` and `tray-<state>-linux-light.svg` (or `tray-<state>-linux-symbolic.svg` on a 16×16 `viewBox`), plus PNGs `tray-<state>-linux-dark-<size>.png` and `tray-<state>-linux-light-<size>.png` at 16, 22, 24, 32, and 48 px.
-
-## Technical rules
-
-- **SVGs:** hand-off clean. Set `viewBox`, convert text to paths, and strip editor metadata. No embedded raster images, external references, or external fonts. Optimise with `svgo` or similar while keeping the file readable.
-- **PNGs:** run lossless optimisation (`oxipng` or similar). Keep the whole set lean, a few MB at most.
-- **Masters and scripts:** every raster file (PNG, ICO, ICNS) must come from an SVG master in the repo. If you generate them with a script, commit it (e.g. `assets/build.sh`) and list what tools it needs; exporting by hand is fine too.
-- **Fonts:** any font used in the wordmark or banner must have an open licence (SIL OFL or similar). Name the font and its licence in this README.
-- **Licence:** this repository is dual-licensed `MIT OR Apache-2.0`. By opening the PR you agree to contribute the artwork under those terms. If you want different terms for the logo (for example, a trademark-style note against implying endorsement), raise it in the PR.
-- **Public repo:** include nothing about a real deployment (no hostnames, IPs, or domains) and no links to private design files.
-- **Scope:** no code changes beyond the `README.md` banner. Wiring the icons into packages, the web GUI, and the desktop client will happen in later PRs.
-
-## Pull request
-
-- Open one PR with the files under `assets/` and the banner edit in `README.md`.
-- Commit subject style (from `AGENTS.md`): `area: what changed`, lower case, e.g. `assets: add logo, icons and readme banner`.
-- In the same PR, rewrite this `assets/README.md` from a brief into an index of the final assets covering:
-  - What each file or folder is for.
-  - The colours used (hex values).
-  - The wordmark font and its licence.
-  - Build script dependencies and usage, if you committed one.
-  - A credit line for yourself.
+Brand and Bead by Briton Baker.
