@@ -5,15 +5,20 @@
 //! without HTTP, Dioxus, or database state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::generate::dns;
-use crate::headscale;
+use crate::date::Date;
+use crate::generate::{self, dns, Bundle};
+use crate::headscale::{self, HostTailnet, Tailnet};
+use crate::io::FileSystem;
 use crate::logging;
-use crate::model::{LogLevel, Peer, Rule, TransportKind};
+use crate::model::{Config, LogLevel, Peer, Rule, TransportKind};
+use crate::names::Resolved;
+use crate::plan;
 use crate::tier;
-use crate::validate::{Model, ReachKind};
+use crate::validate::{self, Model, ReachKind};
 
 /// Everything a single peer can reach, derived from its effective grants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -603,9 +608,330 @@ fn format_ports(ports: Option<&[crate::model::PortRange]>) -> String {
         .join(", ")
 }
 
+/// Classification of a generated artifact in a GUI change preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactChange {
+    Unchanged,
+    Created,
+    Modified,
+    Removed,
+}
+
+/// One generated artifact diff entry in [`ChangePlan`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactDiff {
+    pub path: String,
+    pub change: ArtifactChange,
+    pub secret: bool,
+    /// Unified diff for non-secret modified artifacts; always `None` when `secret` is true.
+    pub diff: Option<String>,
+}
+
+/// Validated preview of a candidate configuration change for the web GUI's
+/// "Review Diff -> Apply" modal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangePlan {
+    pub valid: bool,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub new_warnings: Vec<String>,
+    pub lockout_warnings: Vec<String>,
+    pub config_diff: String,
+    pub artifacts: Vec<ArtifactDiff>,
+    pub has_changes: bool,
+}
+
+/// Runtime context learned by the daemon, needed to preview a candidate change
+/// against the live gateway state without extra I/O.
+#[derive(Debug, Clone)]
+pub struct PlanContext<'a> {
+    pub today: Date,
+    pub public_ip: Option<Ipv4Addr>,
+    pub names: &'a Resolved,
+    pub tailnet: Option<&'a Tailnet>,
+    pub host_tailnet: &'a HostTailnet,
+    /// Client IPv4 address of the browser requesting the preview, if known.
+    pub client_ip: Option<Ipv4Addr>,
+}
+
+/// Detect changes that could disconnect or lock out the operator's web GUI
+/// session (disabling the GUI, moving its listener, or revoking `gui` access
+/// from the caller's tunnel peer or from every tunnel peer).
+pub fn analyze_lockout(
+    current: &Model<'_>,
+    candidate: &Model<'_>,
+    client_ip: Option<Ipv4Addr>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let cur_gui = &current.config().server.gui;
+    let cand_gui = &candidate.config().server.gui;
+
+    if cur_gui.enabled && !cand_gui.enabled {
+        out.push(
+            "Disabling the web GUI will close this session and stop the listener until it is re-enabled via the CLI."
+                .to_string(),
+        );
+    } else if cur_gui.enabled
+        && (cur_gui.listen != cand_gui.listen || cur_gui.port != cand_gui.port)
+    {
+        if !cur_gui.listen.is_loopback() && cand_gui.listen.is_loopback() {
+            out.push(format!(
+                "Moving the GUI listener from {}:{} to loopback {}:{} will drop remote connections; reconnect via localhost or a reverse proxy after apply.",
+                cur_gui.listen, cur_gui.port, cand_gui.listen, cand_gui.port
+            ));
+        } else {
+            out.push(format!(
+                "Changing the GUI listener from {}:{} to {}:{} will disconnect this browser session; reconnect at the new address after apply.",
+                cur_gui.listen, cur_gui.port, cand_gui.listen, cand_gui.port
+            ));
+        }
+    }
+
+    let cur_access = peer_access_list(current);
+    let cand_access = peer_access_list(candidate);
+
+    let mut warned_caller = false;
+    if let Some(ip) = client_ip.filter(|ip| !ip.is_loopback()) {
+        if let Some(caller) = find_peer_by_ip(current, ip) {
+            let had_gui = cur_access
+                .iter()
+                .find(|p| p.peer == caller.name)
+                .is_some_and(|p| p.can_reach_gui);
+            let keeps_gui = cand_access
+                .iter()
+                .find(|p| p.peer == caller.name)
+                .is_some_and(|p| p.can_reach_gui);
+            if had_gui && !keeps_gui && cand_gui.enabled && !cand_gui.listen.is_loopback() {
+                out.push(format!(
+                    "Your current tunnel peer '{}' ({ip}) will lose `gui` access and be locked out of this interface after apply.",
+                    caller.name
+                ));
+                warned_caller = true;
+            }
+        }
+    }
+
+    if cand_gui.enabled && !cand_gui.listen.is_loopback() && !warned_caller {
+        let cur_any = cur_access.iter().any(|p| p.can_reach_gui);
+        let cand_any = cand_access.iter().any(|p| p.can_reach_gui);
+        if cur_any && !cand_any {
+            out.push(
+                "No active tunnel peer will retain the `gui` rule after this change; remote tunnel access to the web GUI will be blocked."
+                    .to_string(),
+            );
+        }
+    }
+
+    out
+}
+
+fn find_peer_by_ip<'a>(model: &'a Model<'a>, ip: Ipv4Addr) -> Option<&'a Peer> {
+    for peer in &model.config().peers {
+        match peer.transport {
+            TransportKind::WireGuard => {
+                if peer.wireguard.as_ref().and_then(|w| w.address) == Some(ip) {
+                    return Some(peer);
+                }
+            }
+            TransportKind::Tailscale => {
+                let user = peer.tailscale.as_ref().map(|t| t.user.as_str());
+                if let (Some(user), Some(tn)) = (user, model.tailnet()) {
+                    if tn.values().any(|n| n.user == user && n.address == ip) {
+                        return Some(peer);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Validate a candidate configuration against the current live model and build
+/// redacted config + generated-artifact diffs and GUI self-lockout warnings.
+pub fn plan_change(
+    current: &Model<'_>,
+    candidate_cfg: &Config,
+    ctx: &PlanContext<'_>,
+    fs: &dyn FileSystem,
+) -> ChangePlan {
+    let config_diff = plan::diff_configs_redacted(current.config(), candidate_cfg)
+        .unwrap_or_else(|e| format!("(could not format config diff: {e})"));
+
+    let (mut errors, cand_warnings) = validate::check(candidate_cfg);
+    let current_warnings = current.warnings();
+
+    if !errors.is_empty() {
+        let new_warnings = cand_warnings
+            .iter()
+            .filter(|w| !current_warnings.contains(w))
+            .cloned()
+            .collect();
+        return ChangePlan {
+            valid: false,
+            errors,
+            warnings: cand_warnings,
+            new_warnings,
+            lockout_warnings: Vec::new(),
+            has_changes: !config_diff.is_empty(),
+            config_diff,
+            artifacts: Vec::new(),
+        };
+    }
+
+    let candidate_model = match Model::resolve(candidate_cfg, ctx.today) {
+        Ok(m) => m
+            .with_public_ip(ctx.public_ip)
+            .with_names(ctx.names.clone())
+            .with_tailnet(ctx.tailnet.cloned())
+            .with_host_tailnet(ctx.host_tailnet.clone()),
+        Err(e) => {
+            errors.push(e.to_string());
+            let new_warnings = cand_warnings
+                .iter()
+                .filter(|w| !current_warnings.contains(w))
+                .cloned()
+                .collect();
+            return ChangePlan {
+                valid: false,
+                errors,
+                warnings: cand_warnings,
+                new_warnings,
+                lockout_warnings: Vec::new(),
+                has_changes: !config_diff.is_empty(),
+                config_diff,
+                artifacts: Vec::new(),
+            };
+        }
+    };
+
+    let warnings = candidate_model.warnings().to_vec();
+    let new_warnings = warnings
+        .iter()
+        .filter(|w| !current_warnings.contains(w))
+        .cloned()
+        .collect();
+    let lockout_warnings = analyze_lockout(current, &candidate_model, ctx.client_ip);
+
+    let candidate_bundle = match generate::generate_all(&candidate_model, fs) {
+        Ok(b) => b,
+        Err(e) => {
+            errors.push(e.to_string());
+            return ChangePlan {
+                valid: false,
+                errors,
+                warnings,
+                new_warnings,
+                lockout_warnings,
+                has_changes: !config_diff.is_empty(),
+                config_diff,
+                artifacts: Vec::new(),
+            };
+        }
+    };
+
+    let artifacts = match generate::generate_all(current, fs) {
+        Ok(current_bundle) => diff_bundles(&current_bundle, &candidate_bundle),
+        Err(_) => candidate_bundle
+            .artifacts
+            .iter()
+            .map(|a| ArtifactDiff {
+                path: a.path.to_string_lossy().into_owned(),
+                change: ArtifactChange::Created,
+                secret: a.secret,
+                diff: None,
+            })
+            .collect(),
+    };
+
+    let has_changes = !config_diff.is_empty()
+        || artifacts
+            .iter()
+            .any(|a| a.change != ArtifactChange::Unchanged);
+
+    ChangePlan {
+        valid: true,
+        errors,
+        warnings,
+        new_warnings,
+        lockout_warnings,
+        config_diff,
+        artifacts,
+        has_changes,
+    }
+}
+
+fn diff_bundles(current: &Bundle, candidate: &Bundle) -> Vec<ArtifactDiff> {
+    let cur_map: BTreeMap<String, (&str, bool)> = current
+        .artifacts
+        .iter()
+        .map(|a| {
+            (
+                a.path.to_string_lossy().into_owned(),
+                (a.contents.as_str(), a.secret),
+            )
+        })
+        .collect();
+    let cand_map: BTreeMap<String, (&str, bool)> = candidate
+        .artifacts
+        .iter()
+        .map(|a| {
+            (
+                a.path.to_string_lossy().into_owned(),
+                (a.contents.as_str(), a.secret),
+            )
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    for (path, (new_contents, secret)) in &cand_map {
+        match cur_map.get(path) {
+            None => out.push(ArtifactDiff {
+                path: path.clone(),
+                change: ArtifactChange::Created,
+                secret: *secret,
+                diff: None,
+            }),
+            Some(&(old_contents, _)) if old_contents == *new_contents => out.push(ArtifactDiff {
+                path: path.clone(),
+                change: ArtifactChange::Unchanged,
+                secret: *secret,
+                diff: None,
+            }),
+            Some(&(old_contents, old_secret)) => {
+                let is_secret = *secret || old_secret;
+                let diff = if is_secret {
+                    None
+                } else {
+                    Some(plan::unified_diff(old_contents, new_contents))
+                };
+                out.push(ArtifactDiff {
+                    path: path.clone(),
+                    change: ArtifactChange::Modified,
+                    secret: is_secret,
+                    diff,
+                });
+            }
+        }
+    }
+    for (path, (_, old_secret)) in &cur_map {
+        if !cand_map.contains_key(path) {
+            out.push(ArtifactDiff {
+                path: path.clone(),
+                change: ArtifactChange::Removed,
+                secret: *old_secret,
+                diff: None,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io::memory::MemoryFs;
+    use crate::secret::{PresharedKey, PrivateKey};
     use crate::testing::{canonical_config, today};
 
     #[test]
@@ -646,5 +972,85 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.from == "grant:family" && e.to == "target:gui"));
+    }
+
+    #[test]
+    fn plan_change_redacts_secrets_and_detects_lockout() {
+        let mut cur = canonical_config();
+        let priv_key = PrivateKey::from_bytes([7u8; 32]);
+        cur.server.wireguard.public_key = priv_key.public_key();
+        cur.server.gui.listen = Ipv4Addr::new(192, 168, 1, 5);
+        cur.grants[0].rules.push(Rule::Gui);
+        let current_model = Model::resolve(&cur, today()).unwrap();
+
+        let fs = MemoryFs::new();
+        fs.write(
+            &cur.server.wireguard.private_key_file,
+            &format!("{}\n", priv_key.expose_base64()),
+            true,
+        )
+        .unwrap();
+
+        // Candidate removes Rule::Gui from `personal` and sets a secret preshared key on laptop.
+        let mut cand = cur.clone();
+        cand.grants[0].rules.retain(|r| !matches!(r, Rule::Gui));
+        let psk = PresharedKey::from_bytes([9u8; 32]);
+        let psk_b64 = psk.expose_base64();
+        cand.peers[0].wireguard.as_mut().unwrap().preshared_key = Some(psk);
+
+        let names = Resolved::new();
+        let host_tailnet = HostTailnet::default();
+        let laptop_ip = cur.peers[0].wireguard.as_ref().unwrap().address;
+        let ctx = PlanContext {
+            today: today(),
+            public_ip: None,
+            names: &names,
+            tailnet: None,
+            host_tailnet: &host_tailnet,
+            client_ip: laptop_ip,
+        };
+
+        let plan = plan_change(&current_model, &cand, &ctx, &fs);
+        assert!(plan.valid, "errors: {:?}", plan.errors);
+        assert!(plan.has_changes);
+        assert!(
+            !plan.config_diff.contains(&psk_b64),
+            "preshared key must be redacted from config_diff: {}",
+            plan.config_diff
+        );
+        assert!(plan.config_diff.contains("preshared_key = (redacted)"));
+        let peer_name = &cur.peers[0].name;
+        assert!(
+            plan.lockout_warnings
+                .iter()
+                .any(|w| w.contains(peer_name) && w.contains("locked out")),
+            "expected caller lockout warning, got {:?}",
+            plan.lockout_warnings
+        );
+        // Secret artifacts (wg0.conf) never expose raw diffs.
+        for a in &plan.artifacts {
+            if a.secret {
+                assert!(a.diff.is_none(), "secret artifact {} leaked diff", a.path);
+            }
+        }
+    }
+
+    #[test]
+    fn analyze_lockout_flags_disable_and_rebind() {
+        let mut cur = canonical_config();
+        cur.server.gui.listen = Ipv4Addr::new(192, 168, 1, 5);
+        let cur_model = Model::resolve(&cur, today()).unwrap();
+
+        let mut disabled = cur.clone();
+        disabled.server.gui.enabled = false;
+        let dis_model = Model::resolve(&disabled, today()).unwrap();
+        let w = analyze_lockout(&cur_model, &dis_model, None);
+        assert!(w.iter().any(|m| m.contains("Disabling the web GUI")));
+
+        let mut rebind = cur.clone();
+        rebind.server.gui.port = 20569;
+        let reb_model = Model::resolve(&rebind, today()).unwrap();
+        let w = analyze_lockout(&cur_model, &reb_model, None);
+        assert!(w.iter().any(|m| m.contains("20569")));
     }
 }

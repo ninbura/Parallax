@@ -2579,17 +2579,7 @@ fn confirm(question: &str, default: bool) -> anyhow::Result<bool> {
 
 /// Hide private and preshared keys in a configuration diff.
 fn redact(diff: &str) -> String {
-    diff.lines()
-        .map(|line| {
-            let body = line.trim_start_matches(['+', '-', ' ']);
-            if body.starts_with("private_key =") || body.starts_with("preshared_key =") {
-                let key = body.split('=').next().unwrap_or_default().trim_end();
-                format!("{}{key} = (redacted)\n", &line[..line.len() - body.len()])
-            } else {
-                format!("{line}\n")
-            }
-        })
-        .collect()
+    parallax_core::plan::redact_toml_diff(diff)
 }
 
 /// Make a change and return, with its result, the validation warnings it

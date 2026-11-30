@@ -15,7 +15,9 @@ pub mod types;
 pub mod ui;
 
 #[cfg(feature = "server")]
-pub use server::{serve, GuiBackend, GuiState, SetupToken, SnapshotView};
+pub use server::{
+    serve, ApplyOutcome, GuiBackend, GuiState, SetupToken, SnapshotView, StateEvent, WriteError,
+};
 
 /// Boot the Dioxus browser runtime on `#main`, clearing the SSR fallback first
 /// so the interactive client replaces it rather than appending a second tree.

@@ -37,9 +37,54 @@ impl std::fmt::Debug for PasswordRequest {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorReply {
     pub error: String,
+    /// Present on HTTP 409 revision conflicts so the UI can prompt a reload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_revision: Option<u64>,
+}
+
+/// Live state event streamed over `GET /api/events` (SSE).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateEventDto {
+    pub seq: u64,
+    pub revision: u64,
+    pub apply_error: Option<String>,
+}
+
+/// One generated artifact entry inside [`PlanPreview`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactDiffRow {
+    pub path: String,
+    pub change: String,
+    pub secret: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+}
+
+/// Validated preview of a candidate configuration edit shown in the
+/// Review Diff -> Apply modal before committing changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanPreview {
+    pub revision: u64,
+    pub valid: bool,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub new_warnings: Vec<String>,
+    pub lockout_warnings: Vec<String>,
+    pub config_diff: String,
+    pub artifacts: Vec<ArtifactDiffRow>,
+    pub has_changes: bool,
+}
+
+/// Result returned after saving and applying a change or triggering re-apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveApplyResponse {
+    pub revision: u64,
+    pub lines: Vec<String>,
+    pub warnings: Vec<String>,
+    pub apply_error: Option<String>,
 }
 
 /// Complete read-only gateway snapshot returned by `GET /api/snapshot`.

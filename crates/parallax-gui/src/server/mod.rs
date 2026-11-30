@@ -1,0 +1,932 @@
+//! Axum 0.8 + Dioxus 0.7 SSR server hosted inside `parallax daemon` (ADR 0019).
+
+pub(crate) mod auth;
+pub(crate) mod events;
+pub(crate) mod logs;
+pub mod mutate;
+pub(crate) mod pages;
+pub(crate) mod security;
+pub(crate) mod snapshot;
+
+use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::middleware;
+use axum::routing::{get, post};
+use axum::Router;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use parallax_core::date::Date;
+use parallax_core::gui::ChangePlan;
+use parallax_core::headscale::{HostTailnet, Tailnet};
+use parallax_core::logging::Record;
+use parallax_core::names::Resolved;
+use parallax_core::Config;
+use parallax_store::gui_auth::GuiAuthStore;
+use tokio::net::TcpListener;
+use tokio::sync::{watch, Semaphore};
+use tower_service::Service as _;
+
+pub use security::SetupToken;
+pub use snapshot::build_snapshot;
+
+use security::{LoginThrottle, PeerAddr};
+
+pub(crate) const MAX_LOG_LIMIT: usize = 500;
+const MAX_ARGON2_CONCURRENT: usize = 2;
+const MAX_CONNECTIONS: usize = 64;
+const MAX_SSE_CONNECTIONS: usize = 16;
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const ARGON2_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+include!(concat!(env!("OUT_DIR"), "/assets_manifest.rs"));
+
+/// True when the binary was compiled with the full Tailwind CSS + WASM bundle.
+pub const HAS_BUNDLED_ASSETS: bool = cfg!(parallax_gui_bundle);
+
+/// Daemon snapshot handed to the GUI on read (zero-copy Arcs from memory).
+#[derive(Debug, Clone)]
+pub struct SnapshotView {
+    pub config: Arc<Config>,
+    pub revision: u64,
+    pub apply_error: Option<String>,
+    pub public_ip: Option<Ipv4Addr>,
+    pub names: Resolved,
+    pub tailnet: Option<Arc<Tailnet>>,
+    pub host_tailnet: HostTailnet,
+    pub today: Date,
+}
+
+/// Live state change published by the daemon for `GET /api/events` (SSE).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StateEvent {
+    pub seq: u64,
+    pub revision: u64,
+    pub apply_error: Option<String>,
+}
+
+/// Outcome of a daemon save or re-apply initiated by the GUI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyOutcome {
+    pub revision: u64,
+    pub lines: Vec<String>,
+    pub warnings: Vec<String>,
+    pub apply_error: Option<String>,
+}
+
+/// Failure from planning or saving a candidate configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteError {
+    /// Another writer updated the configuration before this request completed.
+    Conflict { current_revision: u64 },
+    /// Validation, resolution, generation, or daemon apply error.
+    Failed(String),
+}
+
+/// Boxed future returned by [`GuiBackend::logs`].
+pub type LogsFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<(i64, Record)>, String>> + Send + 'a>>;
+
+/// Boxed future returned by [`GuiBackend::plan`].
+pub type PlanFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(u64, ChangePlan), WriteError>> + Send + 'a>>;
+
+/// Boxed future returned by [`GuiBackend::save`].
+pub type SaveFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<ApplyOutcome, WriteError>> + Send + 'a>>;
+
+/// Boxed future returned by [`GuiBackend::apply`].
+pub type ApplyFuture<'a> = Pin<Box<dyn Future<Output = Result<ApplyOutcome, String>> + Send + 'a>>;
+
+/// Bridge between the Axum GUI server and the host daemon (or an in-memory test fake).
+pub trait GuiBackend: Send + Sync + std::fmt::Debug {
+    fn snapshot(&self) -> Option<SnapshotView>;
+    fn logs(&self, peer: Option<String>, limit: usize) -> LogsFuture<'_>;
+
+    /// Subscribe to live daemon state transitions for `GET /api/events`.
+    fn subscribe(&self) -> Option<watch::Receiver<StateEvent>> {
+        None
+    }
+
+    /// Validate a candidate configuration at `revision` and produce redacted
+    /// config + artifact diffs and GUI self-lockout warnings without saving.
+    fn plan(
+        &self,
+        _candidate: Config,
+        _revision: u64,
+        _client_ip: Option<Ipv4Addr>,
+    ) -> PlanFuture<'_> {
+        Box::pin(async {
+            Err(WriteError::Failed(
+                "configuration planning is not available on this backend".into(),
+            ))
+        })
+    }
+
+    /// Persist and apply a validated candidate configuration at `revision`.
+    fn save(&self, _candidate: Config, _revision: u64) -> SaveFuture<'_> {
+        Box::pin(async {
+            Err(WriteError::Failed(
+                "configuration saving is not available on this backend".into(),
+            ))
+        })
+    }
+
+    /// Re-apply the currently saved configuration on the gateway.
+    fn apply(&self) -> ApplyFuture<'_> {
+        Box::pin(async { Err("gateway apply is not available on this backend".into()) })
+    }
+}
+
+/// Shared state for every Axum route handler.
+#[derive(Clone)]
+pub struct GuiState {
+    pub auth: GuiAuthStore,
+    pub backend: Arc<dyn GuiBackend>,
+    pub listen_label: String,
+    pub listen_is_loopback: bool,
+    pub setup_token: Arc<SetupToken>,
+    pub(crate) argon2_slots: Arc<Semaphore>,
+    pub(crate) sse_slots: Arc<Semaphore>,
+    pub(crate) login_throttle: Arc<Mutex<LoginThrottle>>,
+}
+
+impl GuiState {
+    /// Build a new [`GuiState`] with bounded Argon2 concurrency, SSE stream
+    /// limits, and login backoff.
+    pub fn new(
+        auth: GuiAuthStore,
+        backend: Arc<dyn GuiBackend>,
+        listen_label: String,
+        listen_is_loopback: bool,
+        setup_token: Arc<SetupToken>,
+    ) -> Self {
+        Self {
+            auth,
+            backend,
+            listen_label,
+            listen_is_loopback,
+            setup_token,
+            argon2_slots: Arc::new(Semaphore::new(MAX_ARGON2_CONCURRENT)),
+            sse_slots: Arc::new(Semaphore::new(MAX_SSE_CONNECTIONS)),
+            login_throttle: Arc::new(Mutex::new(LoginThrottle::default())),
+        }
+    }
+}
+
+impl std::fmt::Debug for GuiState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuiState")
+            .field("listen_label", &self.listen_label)
+            .field("listen_is_loopback", &self.listen_is_loopback)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Build the Axum router for the GUI (also used directly in unit tests).
+pub fn router(state: GuiState) -> Router {
+    let csrf_state = state.clone();
+    Router::new()
+        .route("/", get(pages::index_page))
+        .route("/overview", get(pages::index_page))
+        .route("/topology", get(pages::index_page))
+        .route("/peers", get(pages::index_page))
+        .route("/grants", get(pages::index_page))
+        .route("/networks", get(pages::index_page))
+        .route("/logs", get(pages::index_page))
+        .route("/healthz", get(pages::healthz))
+        .route("/favicon.svg", get(pages::favicon_svg))
+        .route("/manifest.webmanifest", get(pages::manifest_webmanifest))
+        .route("/assets/boot.js", get(pages::asset_boot_js))
+        .route("/assets/theme.js", get(pages::asset_theme_js))
+        .route("/assets/{*path}", get(pages::asset_embedded))
+        .route("/api/auth/status", get(auth::api_auth_status))
+        .route("/api/auth/setup", post(auth::api_auth_setup))
+        .route("/api/auth/login", post(auth::api_auth_login))
+        .route("/api/auth/logout", post(auth::api_auth_logout))
+        .route("/api/snapshot", get(snapshot::api_snapshot))
+        .route("/api/logs", get(logs::api_logs))
+        .route("/api/events", get(events::api_events))
+        .route("/api/apply", post(mutate::api_apply))
+        .layer(middleware::from_fn_with_state(
+            csrf_state,
+            security::csrf_middleware,
+        ))
+        .with_state(state)
+}
+
+/// Serve the GUI on `listener` until `shutdown` resolves, with a bounded
+/// concurrent connection cap and HTTP/1 header read timeout.
+pub async fn serve(
+    listener: TcpListener,
+    state: GuiState,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let app = router(state);
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    tokio::pin!(shutdown);
+
+    loop {
+        let accepted = tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            res = listener.accept() => res,
+        };
+        let (stream, peer_addr) = match accepted {
+            Ok(pair) => pair,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
+        let app = app.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let io = TokioIo::new(stream);
+            let svc = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                let mut app = app.clone();
+                async move {
+                    let (mut parts, body) = req.into_parts();
+                    parts.extensions.insert(PeerAddr(peer_addr));
+                    let axum_req =
+                        axum::http::Request::from_parts(parts, axum::body::Body::new(body));
+                    app.call(axum_req).await
+                }
+            });
+            let _ = http1::Builder::new()
+                .header_read_timeout(HEADER_READ_TIMEOUT)
+                .timer(TokioTimer::new())
+                .serve_connection(io, svc)
+                .await;
+        });
+    }
+}
+
+/// Bind a TCP listener for `addr` (`server.gui.listen:port`).
+pub async fn bind(addr: SocketAddrV4) -> std::io::Result<TcpListener> {
+    TcpListener::bind(addr).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, HOST, ORIGIN, SET_COOKIE};
+    use axum::http::{HeaderMap, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use parallax_core::gui::{plan_change, PlanContext};
+    use parallax_core::io::memory::MemoryFs;
+    use parallax_core::io::FileSystem;
+    use parallax_core::secret::PrivateKey;
+    use parallax_core::testing::{canonical_config, today};
+    use parallax_core::{Model, Rule};
+    use parallax_store::{Store, TempDir};
+    use tower_service::Service;
+
+    use crate::types::{DashboardSnapshot, ErrorReply, PlanPreview, SaveApplyResponse};
+
+    #[derive(Debug)]
+    struct FakeBackend {
+        view: Mutex<SnapshotView>,
+        events: watch::Sender<StateEvent>,
+        fs: Mutex<MemoryFs>,
+    }
+
+    impl FakeBackend {
+        fn new(mut cfg: Config, revision: u64) -> Self {
+            let priv_key = PrivateKey::from_bytes([7u8; 32]);
+            cfg.server.wireguard.public_key = priv_key.public_key();
+            let fs = MemoryFs::new();
+            fs.write(
+                &cfg.server.wireguard.private_key_file,
+                &format!("{}\n", priv_key.expose_base64()),
+                true,
+            )
+            .unwrap();
+            let (events, _) = watch::channel(StateEvent {
+                seq: 1,
+                revision,
+                apply_error: None,
+            });
+            Self {
+                view: Mutex::new(SnapshotView {
+                    config: Arc::new(cfg),
+                    revision,
+                    apply_error: None,
+                    public_ip: None,
+                    names: Resolved::new(),
+                    tailnet: None,
+                    host_tailnet: HostTailnet::default(),
+                    today: today(),
+                }),
+                events,
+                fs: Mutex::new(fs),
+            }
+        }
+    }
+
+    impl GuiBackend for FakeBackend {
+        fn snapshot(&self) -> Option<SnapshotView> {
+            self.view.lock().ok().map(|v| v.clone())
+        }
+
+        fn logs(&self, _peer: Option<String>, _limit: usize) -> LogsFuture<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn subscribe(&self) -> Option<watch::Receiver<StateEvent>> {
+            Some(self.events.subscribe())
+        }
+
+        fn plan(
+            &self,
+            candidate: Config,
+            revision: u64,
+            client_ip: Option<Ipv4Addr>,
+        ) -> PlanFuture<'_> {
+            let view = self.view.lock().unwrap().clone();
+            if view.revision != revision {
+                return Box::pin(async move {
+                    Err(WriteError::Conflict {
+                        current_revision: view.revision,
+                    })
+                });
+            }
+            let current_model = Model::resolve(&view.config, view.today)
+                .unwrap()
+                .with_public_ip(view.public_ip)
+                .with_names(view.names.clone())
+                .with_tailnet(view.tailnet.as_deref().cloned())
+                .with_host_tailnet(view.host_tailnet.clone());
+            let ctx = PlanContext {
+                today: view.today,
+                public_ip: view.public_ip,
+                names: &view.names,
+                tailnet: view.tailnet.as_deref(),
+                host_tailnet: &view.host_tailnet,
+                client_ip,
+            };
+            let fs_guard = self.fs.lock().unwrap();
+            let plan = plan_change(&current_model, &candidate, &ctx, &*fs_guard);
+            Box::pin(async move { Ok((view.revision, plan)) })
+        }
+
+        fn save(&self, candidate: Config, revision: u64) -> SaveFuture<'_> {
+            let mut guard = self.view.lock().unwrap();
+            if guard.revision != revision {
+                let cur = guard.revision;
+                return Box::pin(async move {
+                    Err(WriteError::Conflict {
+                        current_revision: cur,
+                    })
+                });
+            }
+            guard.config = Arc::new(candidate);
+            guard.revision += 1;
+            let new_rev = guard.revision;
+            let next_seq = self.events.borrow().seq + 1;
+            let _ = self.events.send_replace(StateEvent {
+                seq: next_seq,
+                revision: new_rev,
+                apply_error: None,
+            });
+            Box::pin(async move {
+                Ok(ApplyOutcome {
+                    revision: new_rev,
+                    lines: vec!["applied".into()],
+                    warnings: Vec::new(),
+                    apply_error: None,
+                })
+            })
+        }
+
+        fn apply(&self) -> ApplyFuture<'_> {
+            let rev = self.view.lock().unwrap().revision;
+            Box::pin(async move {
+                Ok(ApplyOutcome {
+                    revision: rev,
+                    lines: vec!["re-applied".into()],
+                    warnings: Vec::new(),
+                    apply_error: None,
+                })
+            })
+        }
+    }
+
+    async fn call(app: &mut Router, req: Request<Body>) -> (StatusCode, HeaderMap, String) {
+        let resp = app.call(req).await.unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            headers,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn full_auth_ssr_and_snapshot_lifecycle() {
+        let dir = TempDir::new_in(&std::env::temp_dir(), "parallax-gui-srv").unwrap();
+        let db_path = dir.path().join("parallax.db");
+        let token_path = dir.path().join("gui-setup.token");
+        let mut store = Store::create(&db_path).await.unwrap();
+        let cfg = canonical_config();
+        store.save(&cfg).await.unwrap();
+
+        let setup_token = Arc::new(SetupToken::new(Some(token_path.clone())));
+        let backend = Arc::new(FakeBackend::new(cfg, 7));
+        let state = GuiState::new(
+            store.gui_auth(),
+            backend.clone(),
+            "127.0.0.1:20568".into(),
+            true,
+            Arc::clone(&setup_token),
+        );
+        let mut app = router(state.clone());
+
+        // Unauthenticated SSR shows first-run setup and writes the 0600 token file.
+        let (st, hdrs, html) = call(
+            &mut app,
+            Request::builder().uri("/").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(hdrs.get("x-frame-options").unwrap(), "DENY");
+        assert!(html.contains("Set Up Parallax Admin"), "{html}");
+        assert!(html.contains("/assets/theme.js"), "{html}");
+        assert!(html.contains("/manifest.webmanifest"), "{html}");
+        assert!(token_path.exists(), "setup token file should be created");
+        let on_disk_token = std::fs::read_to_string(&token_path)
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_eq!(
+            setup_token.expose_for_test().as_deref(),
+            Some(on_disk_token.as_str())
+        );
+
+        // Snapshot, apply, and SSE events are rejected while unauthenticated.
+        for (method, uri) in [
+            ("GET", "/api/snapshot"),
+            ("GET", "/api/events"),
+            ("POST", "/api/apply"),
+        ] {
+            let (st, _, _) = call(
+                &mut app,
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        }
+
+        // Setup without token is rejected with 403.
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/setup")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Cross-origin POST is rejected by the CSRF middleware with 403.
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/setup")
+                .header(CONTENT_TYPE, "application/json")
+                .header(HOST, "127.0.0.1:20568")
+                .header(ORIGIN, "https://evil.example")
+                .body(Body::from(format!(
+                    r#"{{"password":"super-secret-password","setup_token":"{on_disk_token}"}}"#
+                )))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Setup with valid one-time token creates admin, deletes token file, sets cookie.
+        let (st, hdrs, body) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/setup")
+                .header(CONTENT_TYPE, "application/json")
+                .header(HOST, "127.0.0.1:20568")
+                .header(ORIGIN, "http://127.0.0.1:20568")
+                .body(Body::from(format!(
+                    r#"{{"password":"super-secret-password","setup_token":"{on_disk_token}"}}"#
+                )))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert!(
+            !token_path.exists(),
+            "setup token file must be deleted after setup"
+        );
+        let set_cookie = hdrs.get(SET_COOKIE).unwrap().to_str().unwrap().to_string();
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("SameSite=Lax"));
+        let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+
+        // Second setup attempt is refused with 409 (fast path, before hashing).
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/setup")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"password":"another-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+
+        // Snapshot works with session cookie and includes canonical peers & topology.
+        let (st, _, body) = call(
+            &mut app,
+            Request::builder()
+                .uri("/api/snapshot")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let snap: DashboardSnapshot = serde_json::from_str(&body).unwrap();
+        assert_eq!(snap.overview.revision, 7);
+        assert_eq!(snap.peers.len(), 3);
+        assert_eq!(snap.topology.grants.len(), 2);
+
+        // Authenticated SSR renders the requested URL route directly.
+        let (st, _, html) = call(
+            &mut app,
+            Request::builder()
+                .uri("/")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            html.contains("<title>Topology · Parallax</title>"),
+            "{html}"
+        );
+        assert!(html.contains("sister-phone"), "{html}");
+        assert!(html.contains("What can this peer reach?"), "{html}");
+
+        let (st, _, html) = call(
+            &mut app,
+            Request::builder()
+                .uri("/grants")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(html.contains("<title>Grants · Parallax</title>"), "{html}");
+        assert!(html.contains("Peers with this grant"), "{html}");
+
+        // Cross-site POST /api/apply is rejected by the global CSRF middleware.
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/apply")
+                .header("sec-fetch-site", "cross-site")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Same-origin POST /api/apply succeeds and returns SaveApplyResponse.
+        let (st, _, body) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/apply")
+                .header("sec-fetch-site", "same-origin")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let applied: SaveApplyResponse = serde_json::from_str(&body).unwrap();
+        assert_eq!(applied.revision, 7);
+        assert_eq!(applied.lines, vec!["re-applied"]);
+
+        // plan_mutation + save_mutation handle preview, lockout, save, and revision conflict.
+        let mut req_headers = HeaderMap::new();
+        req_headers.insert(COOKIE, cookie_pair.parse().unwrap());
+        let ext = axum::http::Extensions::new();
+
+        let resp = mutate::plan_mutation(&state, &req_headers, &ext, 7, |c| {
+            c.server.gui.enabled = false;
+            Ok(())
+        })
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let plan_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let preview: PlanPreview = serde_json::from_slice(&plan_bytes).unwrap();
+        assert!(preview.valid);
+        assert!(preview.has_changes);
+        assert!(preview
+            .lockout_warnings
+            .iter()
+            .any(|w| w.contains("Disabling the web GUI")));
+
+        // Stale revision returns 409 with current_revision.
+        let resp = mutate::plan_mutation(&state, &req_headers, &ext, 6, |_| Ok(())).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let err_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let err: ErrorReply = serde_json::from_slice(&err_bytes).unwrap();
+        assert_eq!(err.current_revision, Some(7));
+
+        // Saving advances revision from 7 to 8.
+        let resp = mutate::save_mutation(&state, &req_headers, 7, |c| {
+            c.grants[0].rules.push(Rule::Gui);
+            Ok(())
+        })
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let save_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let saved: SaveApplyResponse = serde_json::from_slice(&save_bytes).unwrap();
+        assert_eq!(saved.revision, 8);
+
+        // SSE /api/events streams initial retry + state frame and pushes live updates.
+        let sse_resp = app
+            .call(
+                Request::builder()
+                    .uri("/api/events")
+                    .header(COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sse_resp.status(), StatusCode::OK);
+        assert_eq!(
+            sse_resp
+                .headers()
+                .get(CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "text/event-stream; charset=utf-8"
+        );
+        assert_eq!(sse_resp.headers().get("x-accel-buffering").unwrap(), "no");
+        let mut body_stream = sse_resp.into_body();
+        let f1 = body_stream
+            .frame()
+            .await
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert_eq!(&f1[..], b"retry: 3000\n\n");
+        let f2 = body_stream
+            .frame()
+            .await
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        let s2 = String::from_utf8_lossy(&f2);
+        assert!(
+            s2.contains("event: state") && s2.contains("\"revision\":8"),
+            "{s2}"
+        );
+        // Trigger another live update and verify the stream delivers it immediately.
+        let _ = backend.events.send(StateEvent {
+            seq: 3,
+            revision: 9,
+            apply_error: None,
+        });
+        let f3 = body_stream
+            .frame()
+            .await
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        let s3 = String::from_utf8_lossy(&f3);
+        assert!(s3.contains("\"revision\":9"), "{s3}");
+        drop(body_stream);
+
+        // Cross-site logout is rejected.
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/logout")
+                .header("sec-fetch-site", "cross-site")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Same-origin logout invalidates the session.
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/logout")
+                .header("sec-fetch-site", "same-origin")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .uri("/api/snapshot")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // Wrong password returns 401; right password returns 200 with Secure behind loopback proxy.
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"password":"wrong-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let (st, hdrs, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-forwarded-proto", "https")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(hdrs
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("Secure"));
+
+        // Spoofed X-Forwarded-Proto from a non-loopback peer does NOT set Secure.
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/login")
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-forwarded-proto", "https")
+            .body(Body::from(r#"{"password":"super-secret-password"}"#))
+            .unwrap();
+        req.extensions_mut()
+            .insert(PeerAddr("192.168.1.99:55555".parse().unwrap()));
+        let (st, hdrs, _) = call(&mut app, req).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!hdrs
+            .get(SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("Secure"));
+
+        // `Origin: null` checks.
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header(ORIGIN, "null")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header(ORIGIN, "null")
+                .header("sec-fetch-site", "cross-site")
+                .header("x-parallax-ui", "1")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header(ORIGIN, "null")
+                .header("x-parallax-ui", "1")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        // Favicon, manifest, and theme boot script serve cleanly with security headers.
+        for (uri, ct) in [
+            ("/favicon.svg", "image/svg+xml"),
+            ("/manifest.webmanifest", "application/manifest+json"),
+            ("/assets/theme.js", "text/javascript"),
+        ] {
+            let (st, hdrs, body) = call(
+                &mut app,
+                Request::builder().uri(uri).body(Body::empty()).unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{uri}");
+            assert!(
+                hdrs.get(CONTENT_TYPE)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .contains(ct),
+                "{uri}"
+            );
+            assert!(!body.is_empty(), "{uri}");
+        }
+
+        // When compiled with bundled assets, every JS import in parallax_gui_web.js resolves 200.
+        if HAS_BUNDLED_ASSETS {
+            let (st, hdrs, glue) = call(
+                &mut app,
+                Request::builder()
+                    .uri("/assets/parallax_gui_web.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            assert_eq!(hdrs.get(CACHE_CONTROL).unwrap(), "no-cache");
+            let mut imports = 0usize;
+            for line in glue.lines() {
+                let t = line.trim();
+                if let Some(idx) = t.find("from './") {
+                    let rest = &t[idx + 8..];
+                    if let Some(end) = rest.find('\'') {
+                        let rel = &rest[..end];
+                        let (ist, ihdrs, ibody) = call(
+                            &mut app,
+                            Request::builder()
+                                .uri(format!("/assets/{rel}"))
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await;
+                        assert_eq!(ist, StatusCode::OK, "missing snippet import /assets/{rel}");
+                        assert_eq!(ihdrs.get(CACHE_CONTROL).unwrap(), "no-cache");
+                        assert!(!ibody.is_empty(), "empty snippet /assets/{rel}");
+                        imports += 1;
+                    }
+                }
+            }
+            assert!(imports > 0, "expected wasm-bindgen snippet imports in glue");
+        }
+    }
+}

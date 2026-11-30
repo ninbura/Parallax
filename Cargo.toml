@@ -77,7 +77,27 @@ dioxus-web = { version = "0.7.10", default-features = false }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "DomTokenList", "Headers", "Request", "RequestCredentials", "RequestInit", "RequestMode", "Response"] }
+web-sys = { version = "0.3", features = [
+    "Clipboard",
+    "Document",
+    "DomTokenList",
+    "Element",
+    "Event",
+    "EventSource",
+    "EventTarget",
+    "Headers",
+    "History",
+    "Location",
+    "MessageEvent",
+    "Navigator",
+    "Request",
+    "RequestCredentials",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "Storage",
+    "Window",
+] }
 
 # Enforced in CI via `cargo clippy -- -D warnings`. See AGENTS.md.
 [workspace.lints.rust]

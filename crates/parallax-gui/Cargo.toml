@@ -11,6 +11,7 @@ rust-version.workspace = true
 default = ["server"]
 server = [
     "dep:axum",
+    "dep:bytes",
     "dep:dioxus-ssr",
     "dep:hyper",
     "dep:hyper-util",
@@ -35,6 +36,7 @@ serde_json.workspace = true
 
 # Server-only (Axum + Dioxus SSR + daemon state)
 axum = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 dioxus-ssr = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }

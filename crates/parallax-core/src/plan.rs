@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::generate::{Artifact, Bundle};
 use crate::io::FileSystem;
+use crate::model::Config;
 use crate::Result;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +72,32 @@ pub fn unified_diff(old: &str, new: &str) -> String {
         .context_radius(3)
         .header("current", "generated")
         .to_string()
+}
+
+/// Hide inline private and preshared keys in a unified TOML configuration diff.
+pub fn redact_toml_diff(diff: &str) -> String {
+    diff.lines()
+        .map(|line| {
+            let body = line.trim_start_matches(['+', '-', ' ']);
+            if body.starts_with("private_key =") || body.starts_with("preshared_key =") {
+                let key = body.split('=').next().unwrap_or_default().trim_end();
+                format!("{}{key} = (redacted)\n", &line[..line.len() - body.len()])
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect()
+}
+
+/// Unified diff between two serialized configurations, with inline keys redacted.
+/// Returns an empty string when the canonical TOML output is identical.
+pub fn diff_configs_redacted(current: &Config, candidate: &Config) -> Result<String> {
+    let old = current.to_toml()?;
+    let new = candidate.to_toml()?;
+    if old == new {
+        return Ok(String::new());
+    }
+    Ok(redact_toml_diff(&unified_diff(&old, &new)))
 }
 
 fn classify(fs: &dyn FileSystem, out_dir: &Path, a: &Artifact) -> Result<Change> {
