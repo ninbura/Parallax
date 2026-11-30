@@ -107,6 +107,12 @@ pub fn AppShell(
     let mut sse_guard = use_signal(|| Option::<SseGuard>::None);
     #[cfg(feature = "web")]
     let mut last_sse_seq = use_signal(|| 0u64);
+    #[cfg(feature = "web")]
+    let mut snap_req_seq = use_signal(|| 0u64);
+    #[cfg(feature = "web")]
+    let sse_reconnect_gen = use_signal(|| 0u64);
+    #[cfg(feature = "web")]
+    let mut sse_reconnect_pending = use_signal(|| false);
 
     #[allow(unused_variables)]
     let push_toast = move |kind: AlertKind, message: String| {
@@ -185,17 +191,24 @@ pub fn AppShell(
         active_view.set(path_view);
         crate::client::set_document_title(&format!("{} · Parallax", path_view.title()));
 
-        if popstate_guard.read().is_none() {
+        if popstate_guard.peek().is_none() {
             if let Some(window) = web_sys::window() {
+                let runtime = dioxus::core::Runtime::current();
+                let scope = runtime.current_scope_id();
                 let mut active_view_cb = active_view;
                 let closure =
                     Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
-                        let view = NavView::from_path(&crate::client::current_pathname());
-                        active_view_cb.set(view);
-                        crate::client::set_document_title(&format!("{} · Parallax", view.title()));
-                        if view == NavView::Logs {
-                            fetch_logs(None);
-                        }
+                        runtime.in_scope(scope, || {
+                            let view = NavView::from_path(&crate::client::current_pathname());
+                            active_view_cb.set(view);
+                            crate::client::set_document_title(&format!(
+                                "{} · Parallax",
+                                view.title()
+                            ));
+                            if view == NavView::Logs {
+                                fetch_logs(None);
+                            }
+                        });
                     });
                 let _ = window
                     .add_event_listener_with_callback("popstate", closure.as_ref().unchecked_ref());
@@ -210,15 +223,19 @@ pub fn AppShell(
                     let authed = status.authenticated;
                     auth.set(Some(status));
                     if authed {
+                        let req_id = (*snap_req_seq.peek()).wrapping_add(1);
+                        snap_req_seq.set(req_id);
                         match crate::client::get_json::<DashboardSnapshot>("/api/snapshot").await {
                             Ok(snap) => {
-                                if selected_peer.read().is_none() {
-                                    if let Some(first) = snap.peers.first() {
-                                        selected_peer.set(Some(first.name.clone()));
-                                        selected_node.set(Some(format!("peer:{}", first.name)));
+                                if *snap_req_seq.peek() == req_id {
+                                    if selected_peer.peek().is_none() {
+                                        if let Some(first) = snap.peers.first() {
+                                            selected_peer.set(Some(first.name.clone()));
+                                            selected_node.set(Some(format!("peer:{}", first.name)));
+                                        }
                                     }
+                                    snapshot.set(Some(snap));
                                 }
-                                snapshot.set(Some(snap));
                             }
                             Err(e) => error_banner.set(Some(e.message)),
                         }
@@ -233,20 +250,22 @@ pub fn AppShell(
         });
     });
 
-    // Manage live SSE subscription whenever authentication state changes.
+    // Manage live SSE subscription whenever authentication state or reconnect tick changes.
     #[cfg(feature = "web")]
     use_effect(move || {
         use wasm_bindgen::closure::Closure;
         use wasm_bindgen::JsCast;
 
         let authed = auth.read().as_ref().is_some_and(|st| st.authenticated);
+        let _reconnect_tick = *sse_reconnect_gen.read();
         if !authed {
             sse_guard.set(None);
             live_connected.set(false);
             last_sse_seq.set(0);
+            sse_reconnect_pending.set(false);
             return;
         }
-        if sse_guard.read().is_some() {
+        if sse_guard.peek().is_some() {
             return;
         }
 
@@ -254,19 +273,66 @@ pub fn AppShell(
             return;
         };
 
+        let runtime = dioxus::core::Runtime::current();
+        let scope = runtime.current_scope_id();
+
         let mut live_open = live_connected;
+        let rt_open = runtime.clone();
         let on_open = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-            live_open.set(true);
+            rt_open.in_scope(scope, || {
+                live_open.set(true);
+            });
         });
         let _ = source.add_event_listener_with_callback("open", on_open.as_ref().unchecked_ref());
 
         let mut live_err = live_connected;
+        let mut seq_err = last_sse_seq;
+        let mut sse_err = sse_guard;
+        let mut auth_err = auth;
+        let mut snap_err = snapshot;
+        let mut pending_err = sse_reconnect_pending;
+        let mut gen_err = sse_reconnect_gen;
+        let source_err = source.clone();
+        let rt_err = runtime.clone();
         let on_err = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-            live_err.set(false);
+            rt_err.in_scope(scope, || {
+                live_err.set(false);
+                // Reset last_sse_seq so a reconnect (including after daemon restart)
+                // always fetches a fresh snapshot on the next state frame.
+                seq_err.set(0);
+                // Non-200 responses (e.g. 401 session expiry or 503 slot limit) leave
+                // EventSource permanently CLOSED; re-check auth and schedule reconnect.
+                if source_err.ready_state() == web_sys::EventSource::CLOSED {
+                    sse_err.set(None);
+                    if !*pending_err.peek() {
+                        pending_err.set(true);
+                        spawn(async move {
+                            match crate::client::get_json::<AuthStatus>("/api/auth/status").await {
+                                Ok(st) if !st.authenticated => {
+                                    snap_err.set(None);
+                                    auth_err.set(Some(st));
+                                    pending_err.set(false);
+                                    return;
+                                }
+                                _ => {}
+                            }
+                            crate::client::sleep_ms(5_000).await;
+                            pending_err.set(false);
+                            if auth_err.peek().as_ref().is_some_and(|st| st.authenticated)
+                                && sse_err.peek().is_none()
+                            {
+                                let next = (*gen_err.peek()).wrapping_add(1);
+                                gen_err.set(next);
+                            }
+                        });
+                    }
+                }
+            });
         });
         let _ = source.add_event_listener_with_callback("error", on_err.as_ref().unchecked_ref());
 
         let mut snap_sig = snapshot;
+        let mut snap_seq_sig = snap_req_seq;
         let mut auth_sig = auth;
         let mut sse_sig = sse_guard;
         let mut seq_sig = last_sse_seq;
@@ -275,61 +341,78 @@ pub fn AppShell(
         let peer_sig = log_peer_filter;
         let mut logs_sig = logs;
         let mut log_seq_sig = log_req_seq;
+        let rt_state = runtime.clone();
         let on_state = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-            live_state.set(true);
-            let Ok(me) = ev.dyn_into::<web_sys::MessageEvent>() else {
-                return;
-            };
-            let Some(data) = me.data().as_string() else {
-                return;
-            };
-            let Ok(parsed) = serde_json::from_str::<crate::types::StateEventDto>(&data) else {
-                return;
-            };
-            let prev_seq = *seq_sig.read();
-            let needs_refresh = parsed.seq != prev_seq
-                || snap_sig.read().as_ref().is_none_or(|s| {
-                    s.overview.revision != parsed.revision
-                        || s.overview.apply_error != parsed.apply_error
-                });
-            if !needs_refresh {
-                return;
-            }
-            seq_sig.set(parsed.seq);
-            spawn(async move {
-                match crate::client::get_json::<DashboardSnapshot>("/api/snapshot").await {
-                    Ok(fresh) => {
-                        snap_sig.set(Some(fresh));
-                        if *view_sig.read() == NavView::Logs {
-                            let next_seq = (*log_seq_sig.read()).wrapping_add(1);
-                            log_seq_sig.set(next_seq);
-                            let peer = peer_sig.read().clone();
-                            let url = if peer.is_empty() {
-                                "/api/logs?limit=100".to_string()
-                            } else {
-                                format!(
-                                    "/api/logs?limit=100&peer={}",
-                                    super::logs::url_encode(&peer)
-                                )
-                            };
-                            if let Ok(res) = crate::client::get_json::<LogsResponse>(&url).await {
-                                if *log_seq_sig.read() == next_seq {
-                                    logs_sig.set(Some(res));
+            rt_state.in_scope(scope, || {
+                live_state.set(true);
+                let Ok(me) = ev.dyn_into::<web_sys::MessageEvent>() else {
+                    return;
+                };
+                let Some(data) = me.data().as_string() else {
+                    return;
+                };
+                let Ok(parsed) = serde_json::from_str::<crate::types::StateEventDto>(&data) else {
+                    return;
+                };
+                let prev_seq = *seq_sig.peek();
+                let needs_refresh = parsed.seq != prev_seq
+                    || snap_sig.peek().as_ref().is_none_or(|s| {
+                        s.overview.revision != parsed.revision
+                            || s.overview.apply_error != parsed.apply_error
+                    });
+                if !needs_refresh {
+                    return;
+                }
+                seq_sig.set(parsed.seq);
+                let req_id = (*snap_seq_sig.peek()).wrapping_add(1);
+                snap_seq_sig.set(req_id);
+                spawn(async move {
+                    match crate::client::get_json::<DashboardSnapshot>("/api/snapshot").await {
+                        Ok(fresh) => {
+                            if *snap_seq_sig.peek() != req_id {
+                                return;
+                            }
+                            snap_sig.set(Some(fresh));
+                            if *view_sig.peek() == NavView::Logs {
+                                let next_seq = (*log_seq_sig.peek()).wrapping_add(1);
+                                log_seq_sig.set(next_seq);
+                                let peer = peer_sig.peek().clone();
+                                let url = if peer.is_empty() {
+                                    "/api/logs?limit=100".to_string()
+                                } else {
+                                    format!(
+                                        "/api/logs?limit=100&peer={}",
+                                        super::logs::url_encode(&peer)
+                                    )
+                                };
+                                if let Ok(res) = crate::client::get_json::<LogsResponse>(&url).await
+                                {
+                                    if *log_seq_sig.peek() == next_seq {
+                                        logs_sig.set(Some(res));
+                                    }
                                 }
                             }
                         }
-                    }
-                    Err(e) if e.status == 401 => {
-                        sse_sig.set(None);
-                        snap_sig.set(None);
-                        if let Ok(st) =
-                            crate::client::get_json::<AuthStatus>("/api/auth/status").await
-                        {
-                            auth_sig.set(Some(st));
+                        Err(e) if e.status == 401 => {
+                            sse_sig.set(None);
+                            live_state.set(false);
+                            snap_sig.set(None);
+                            if let Ok(st) =
+                                crate::client::get_json::<AuthStatus>("/api/auth/status").await
+                            {
+                                auth_sig.set(Some(st));
+                            } else {
+                                let fallback = auth_sig.peek().clone();
+                                if let Some(mut cur) = fallback {
+                                    cur.authenticated = false;
+                                    cur.username = None;
+                                    auth_sig.set(Some(cur));
+                                }
+                            }
                         }
+                        Err(_) => {}
                     }
-                    Err(_) => {}
-                }
+                });
             });
         });
         let _ = source.add_event_listener_with_callback("state", on_state.as_ref().unchecked_ref());
@@ -338,14 +421,25 @@ pub fn AppShell(
         let mut snap_exp = snapshot;
         let mut sse_exp = sse_guard;
         let mut live_exp = live_connected;
+        let rt_exp = runtime;
         let on_expired = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-            sse_exp.set(None);
-            live_exp.set(false);
-            snap_exp.set(None);
-            spawn(async move {
-                if let Ok(st) = crate::client::get_json::<AuthStatus>("/api/auth/status").await {
-                    auth_exp.set(Some(st));
-                }
+            rt_exp.in_scope(scope, || {
+                sse_exp.set(None);
+                live_exp.set(false);
+                snap_exp.set(None);
+                spawn(async move {
+                    if let Ok(st) = crate::client::get_json::<AuthStatus>("/api/auth/status").await
+                    {
+                        auth_exp.set(Some(st));
+                    } else {
+                        let fallback = auth_exp.peek().clone();
+                        if let Some(mut cur) = fallback {
+                            cur.authenticated = false;
+                            cur.username = None;
+                            auth_exp.set(Some(cur));
+                        }
+                    }
+                });
             });
         });
         let _ = source
@@ -379,15 +473,20 @@ pub fn AppShell(
                     #[cfg(feature = "web")]
                     {
                         auth.set(Some(_new_status));
+                        let req_id = (*snap_req_seq.peek()).wrapping_add(1);
+                        snap_req_seq.set(req_id);
                         spawn(async move {
                             match crate::client::get_json::<DashboardSnapshot>("/api/snapshot").await
                             {
                                 Ok(snap) => {
-                                    if let Some(first) = snap.peers.first() {
-                                        selected_peer.set(Some(first.name.clone()));
-                                        selected_node.set(Some(format!("peer:{}", first.name)));
+                                    if *snap_req_seq.peek() == req_id {
+                                        if let Some(first) = snap.peers.first() {
+                                            selected_peer.set(Some(first.name.clone()));
+                                            selected_node
+                                                .set(Some(format!("peer:{}", first.name)));
+                                        }
+                                        snapshot.set(Some(snap));
                                     }
-                                    snapshot.set(Some(snap));
                                 }
                                 Err(e) => error_banner.set(Some(e.message)),
                             }
@@ -431,12 +530,18 @@ pub fn AppShell(
                 spawn(async move {
                     loading.set(true);
                     error_banner.set(None);
+                    let req_id = (*snap_req_seq.peek()).wrapping_add(1);
+                    snap_req_seq.set(req_id);
                     match crate::client::get_json::<DashboardSnapshot>("/api/snapshot").await {
-                        Ok(snap) => snapshot.set(Some(snap)),
+                        Ok(snap) => {
+                            if *snap_req_seq.peek() == req_id {
+                                snapshot.set(Some(snap));
+                            }
+                        }
                         Err(e) => error_banner.set(Some(e.message)),
                     }
-                    if *active_view.read() == NavView::Logs {
-                        let peer = log_peer_filter.read().clone();
+                    if *active_view.peek() == NavView::Logs {
+                        let peer = log_peer_filter.peek().clone();
                         let filter = (!peer.is_empty()).then_some(peer);
                         fetch_logs(filter);
                     }
@@ -462,10 +567,14 @@ pub fn AppShell(
                                     format!("Gateway applied (revision {}).", res.revision),
                                 );
                             }
+                            let req_id = (*snap_req_seq.peek()).wrapping_add(1);
+                            snap_req_seq.set(req_id);
                             if let Ok(snap) =
                                 crate::client::get_json::<DashboardSnapshot>("/api/snapshot").await
                             {
-                                snapshot.set(Some(snap));
+                                if *snap_req_seq.peek() == req_id {
+                                    snapshot.set(Some(snap));
+                                }
                             }
                         }
                         Err(e) => push_toast(AlertKind::Error, e.message),
@@ -483,12 +592,20 @@ pub fn AppShell(
                 spawn(async move {
                     sse_guard.set(None);
                     live_connected.set(false);
+                    sse_reconnect_pending.set(false);
                     let _ = crate::client::post_empty("/api/auth/logout").await;
                     snapshot.set(None);
                     logs.set(None);
                     if let Ok(st) = crate::client::get_json::<AuthStatus>("/api/auth/status").await
                     {
                         auth.set(Some(st));
+                    } else {
+                        let fallback = auth.peek().clone();
+                        if let Some(mut cur) = fallback {
+                            cur.authenticated = false;
+                            cur.username = None;
+                            auth.set(Some(cur));
+                        }
                     }
                 });
             };

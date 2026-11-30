@@ -25,10 +25,12 @@ pub fn PlanApplyModal(
     on_reload: EventHandler<()>,
     on_cancel: EventHandler<()>,
 ) -> Element {
-    let mut lockout_ack = use_signal(|| false);
+    let mut lockout_ack_key = use_signal(|| Option::<(u64, Vec<String>)>::None);
     let mut show_artifacts = use_signal(|| false);
 
     let needs_lockout_ack = !plan.lockout_warnings.is_empty();
+    let current_lockout_key = (plan.revision, plan.lockout_warnings.clone());
+    let is_lockout_acked = lockout_ack_key.read().as_ref() == Some(&current_lockout_key);
     let changed_artifacts: Vec<_> = plan
         .artifacts
         .iter()
@@ -36,9 +38,10 @@ pub fn PlanApplyModal(
         .collect();
 
     let can_apply = plan.valid
+        && plan.has_changes
         && conflict_revision.is_none()
         && !busy
-        && (!needs_lockout_ack || *lockout_ack.read());
+        && (!needs_lockout_ack || is_lockout_acked);
 
     let footer = rsx! {
         ActionButton {
@@ -121,10 +124,21 @@ pub fn PlanApplyModal(
                         p { class: "text-px-ink", "• {w}" }
                     }
                     label { class: "flex items-center gap-2 pt-1 text-px-ink cursor-pointer select-none",
-                        input {
-                            r#type: "checkbox",
-                            checked: *lockout_ack.read(),
-                            onchange: move |e| lockout_ack.set(e.checked()),
+                        {
+                            let key_for_cb = current_lockout_key.clone();
+                            rsx! {
+                                input {
+                                    r#type: "checkbox",
+                                    checked: is_lockout_acked,
+                                    onchange: move |e| {
+                                        if e.checked() {
+                                            lockout_ack_key.set(Some(key_for_cb.clone()));
+                                        } else {
+                                            lockout_ack_key.set(None);
+                                        }
+                                    },
+                                }
+                            }
                         }
                         span { "I understand this change may disconnect or block my web GUI session." }
                     }

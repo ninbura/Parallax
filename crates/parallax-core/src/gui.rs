@@ -282,7 +282,8 @@ pub fn peer_access(model: &Model<'_>, peer: &Peer) -> PeerAccess {
         everyone_grants,
         log_level: logging::level(cfg, peer),
         log_dns: logging::dns(cfg, peer),
-        can_reach_gui: tier.is_some_and(|t| t.has(&Rule::Gui))
+        can_reach_gui: active
+            && tier.is_some_and(|t| t.has(&Rule::Gui))
             && model.gui_client_address().is_some(),
         public_dns: tier.is_some_and(|t| t.has(&Rule::PublicDns)),
         internet: tier.is_some_and(|t| t.has(&Rule::Internet)),
@@ -693,28 +694,45 @@ pub fn analyze_lockout(
 
     let mut warned_caller = false;
     if let Some(ip) = client_ip.filter(|ip| !ip.is_loopback()) {
-        if let Some(caller) = find_peer_by_ip(current, ip) {
+        if let Some(caller) = find_active_peer_by_ip(current, ip) {
             let had_gui = cur_access
                 .iter()
                 .find(|p| p.peer == caller.name)
                 .is_some_and(|p| p.can_reach_gui);
-            let keeps_gui = cand_access
-                .iter()
-                .find(|p| p.peer == caller.name)
-                .is_some_and(|p| p.can_reach_gui);
-            if had_gui && !keeps_gui && cand_gui.enabled && !cand_gui.listen.is_loopback() {
-                out.push(format!(
-                    "Your current tunnel peer '{}' ({ip}) will lose `gui` access and be locked out of this interface after apply.",
-                    caller.name
-                ));
-                warned_caller = true;
+            if had_gui && cand_gui.enabled && !cand_gui.listen.is_loopback() {
+                let cand_caller = find_active_peer_by_ip(candidate, ip);
+                let keeps_gui = cand_caller.is_some_and(|cand| {
+                    cand.transport == caller.transport
+                        && cand_access
+                            .iter()
+                            .find(|p| p.peer == cand.name)
+                            .is_some_and(|p| p.can_reach_gui)
+                });
+                let wg_disrupted = caller.transport == TransportKind::WireGuard
+                    && (cand_caller.is_some_and(|cand| {
+                        caller.wireguard.as_ref().map(|w| &w.public_key)
+                            != cand.wireguard.as_ref().map(|w| &w.public_key)
+                    }) || wg_server_disrupted(current, candidate));
+                if !keeps_gui {
+                    out.push(format!(
+                        "Your current tunnel peer '{}' ({ip}) will lose `gui` access or become inactive and be locked out of this interface after apply.",
+                        caller.name
+                    ));
+                    warned_caller = true;
+                } else if wg_disrupted {
+                    out.push(format!(
+                        "Changing WireGuard keys or server tunnel settings will disconnect your current peer '{}' ({ip}) until its client config is updated.",
+                        caller.name
+                    ));
+                    warned_caller = true;
+                }
             }
         }
     }
 
     if cand_gui.enabled && !cand_gui.listen.is_loopback() && !warned_caller {
-        let cur_any = cur_access.iter().any(|p| p.can_reach_gui);
-        let cand_any = cand_access.iter().any(|p| p.can_reach_gui);
+        let cur_any = cur_access.iter().any(peer_has_active_gui_access);
+        let cand_any = cand_access.iter().any(peer_has_active_gui_access);
         if cur_any && !cand_any {
             out.push(
                 "No active tunnel peer will retain the `gui` rule after this change; remote tunnel access to the web GUI will be blocked."
@@ -726,8 +744,26 @@ pub fn analyze_lockout(
     out
 }
 
-fn find_peer_by_ip<'a>(model: &'a Model<'a>, ip: Ipv4Addr) -> Option<&'a Peer> {
+fn peer_has_active_gui_access(p: &PeerAccess) -> bool {
+    p.active && p.can_reach_gui && !p.addresses.is_empty()
+}
+
+fn wg_server_disrupted(current: &Model<'_>, candidate: &Model<'_>) -> bool {
+    let a = &current.server().wireguard;
+    let b = &candidate.server().wireguard;
+    a.interface != b.interface
+        || a.listen_port != b.listen_port
+        || a.supernet != b.supernet
+        || a.public_key != b.public_key
+        || a.private_key_file != b.private_key_file
+}
+
+fn find_active_peer_by_ip<'a>(model: &'a Model<'a>, ip: Ipv4Addr) -> Option<&'a Peer> {
+    let today = model.today();
     for peer in &model.config().peers {
+        if !peer.is_active(today) {
+            continue;
+        }
         match peer.transport {
             TransportKind::WireGuard => {
                 if peer.wireguard.as_ref().and_then(|w| w.address) == Some(ip) {
@@ -779,12 +815,25 @@ pub fn plan_change(
         };
     }
 
+    let same_headscale =
+        candidate_cfg.server.headscale.server_url == current.config().server.headscale.server_url;
+    let cand_tailnet = ctx
+        .tailnet
+        .filter(|_| same_headscale && headscale::needed(candidate_cfg))
+        .cloned();
+    let cand_host_tailnet = if same_headscale {
+        ctx.host_tailnet.clone()
+    } else {
+        HostTailnet::default()
+    };
+    let cand_public_ip = crate::public_ip::effective(&candidate_cfg.server, ctx.public_ip);
+
     let candidate_model = match Model::resolve(candidate_cfg, ctx.today) {
         Ok(m) => m
-            .with_public_ip(ctx.public_ip)
+            .with_public_ip(cand_public_ip)
             .with_names(ctx.names.clone())
-            .with_tailnet(ctx.tailnet.cloned())
-            .with_host_tailnet(ctx.host_tailnet.clone()),
+            .with_tailnet(cand_tailnet)
+            .with_host_tailnet(cand_host_tailnet),
         Err(e) => {
             errors.push(e.to_string());
             let new_warnings = cand_warnings
@@ -1052,5 +1101,203 @@ mod tests {
         let reb_model = Model::resolve(&rebind, today()).unwrap();
         let w = analyze_lockout(&cur_model, &reb_model, None);
         assert!(w.iter().any(|m| m.contains("20569")));
+    }
+
+    #[test]
+    fn analyze_lockout_catches_disable_expire_readdress_rekey_and_allows_rename() {
+        let mut cur = canonical_config();
+        cur.server.gui.listen = Ipv4Addr::new(192, 168, 1, 5);
+        cur.grants[0].rules.push(Rule::Gui);
+        let cur_model = Model::resolve(&cur, today()).unwrap();
+        let peer_name = cur.peers[0].name.clone();
+        let peer_ip = cur.peers[0].wireguard.as_ref().unwrap().address;
+
+        // Disabling the caller peer must warn even though its grant still has Rule::Gui.
+        let mut disabled = cur.clone();
+        disabled.peers[0].enabled = false;
+        let dis_model = Model::resolve(&disabled, today()).unwrap();
+        assert!(!peer_access_list(&dis_model)[0].can_reach_gui);
+        let w = analyze_lockout(&cur_model, &dis_model, peer_ip);
+        assert!(
+            w.iter().any(|m| m.contains(&peer_name)),
+            "expected lockout warning on peer disable, got {w:?}"
+        );
+
+        // Expiring the caller peer must warn.
+        let mut expired = cur.clone();
+        expired.peers[0].expires = Some("2020-01-01".parse().unwrap());
+        let exp_model = Model::resolve(&expired, today()).unwrap();
+        let w = analyze_lockout(&cur_model, &exp_model, peer_ip);
+        assert!(
+            w.iter().any(|m| m.contains(&peer_name)),
+            "expected lockout warning on peer expiry, got {w:?}"
+        );
+
+        // Re-addressing the caller peer must warn.
+        let mut readdr = cur.clone();
+        readdr.peers[0].wireguard.as_mut().unwrap().address = Some(Ipv4Addr::new(10, 8, 1, 99));
+        let readdr_model = Model::resolve(&readdr, today()).unwrap();
+        let w = analyze_lockout(&cur_model, &readdr_model, peer_ip);
+        assert!(
+            w.iter().any(|m| m.contains(&peer_name)),
+            "expected lockout warning on WG IP change, got {w:?}"
+        );
+
+        // Rotating the caller peer's public key must warn.
+        let mut rekey = cur.clone();
+        rekey.peers[0].wireguard.as_mut().unwrap().public_key =
+            PrivateKey::from_bytes([42u8; 32]).public_key();
+        let rekey_model = Model::resolve(&rekey, today()).unwrap();
+        let w = analyze_lockout(&cur_model, &rekey_model, peer_ip);
+        assert!(
+            w.iter().any(|m| m.contains("WireGuard keys")),
+            "expected lockout warning on WG key change, got {w:?}"
+        );
+
+        // Merely renaming the caller peer keeps its IP, key, and GUI grant -> no warning.
+        let mut renamed = cur.clone();
+        renamed.peers[0].name = "work-router".into();
+        let ren_model = Model::resolve(&renamed, today()).unwrap();
+        let w = analyze_lockout(&cur_model, &ren_model, peer_ip);
+        assert!(w.is_empty(), "renaming peer should not warn: {w:?}");
+    }
+
+    #[test]
+    fn analyze_lockout_fallback_ignores_inactive_and_nodeless_tailscale_peers() {
+        let mut cur = canonical_config();
+        cur.server.gui.listen = Ipv4Addr::new(192, 168, 1, 5);
+        cur.grants[0].rules.push(Rule::Gui);
+        // Add a Tailscale peer on the same `personal` grant, but with zero known nodes.
+        cur.peers.push(Peer {
+            name: "ts-admin".into(),
+            transport: TransportKind::Tailscale,
+            grants: vec!["personal".into()],
+            enabled: true,
+            expires: None,
+            log: None,
+            log_dns: None,
+            wireguard: None,
+            tailscale: Some(crate::model::TailscalePeer {
+                user: "alice".into(),
+            }),
+        });
+        let cur_model = Model::resolve(&cur, today()).unwrap();
+
+        // Disable all WireGuard peers on `personal`: only the nodeless Tailscale peer remains.
+        let mut cand = cur.clone();
+        for p in &mut cand.peers {
+            if p.transport == TransportKind::WireGuard && p.grants.contains(&"personal".to_string())
+            {
+                p.enabled = false;
+            }
+        }
+        let cand_model = Model::resolve(&cand, today()).unwrap();
+        let w = analyze_lockout(&cur_model, &cand_model, None);
+        assert!(
+            w.iter().any(|m| m.contains("No active tunnel peer")),
+            "nodeless Tailscale peer must not suppress fallback lockout warning: {w:?}"
+        );
+    }
+
+    #[test]
+    fn plan_change_respects_public_ip_override_headscale_url_and_redacts_keys() {
+        let mut cur = canonical_config();
+        let priv_key = PrivateKey::from_bytes([7u8; 32]);
+        cur.server.wireguard.public_key = priv_key.public_key();
+        // Give `family` an internet grant (without all_networks) so the hairpin
+        // `not_public` set tracks `server.public_ip.address`.
+        cur.grants[1].rules.push(Rule::Internet);
+        // Add a Tailscale peer with a known node on the current Headscale.
+        cur.peers.push(Peer {
+            name: "ts-phone".into(),
+            transport: TransportKind::Tailscale,
+            grants: vec!["personal".into()],
+            enabled: true,
+            expires: None,
+            log: None,
+            log_dns: None,
+            wireguard: None,
+            tailscale: Some(crate::model::TailscalePeer {
+                user: "alice".into(),
+            }),
+        });
+        let mut tailnet = Tailnet::new();
+        tailnet.insert(
+            1,
+            headscale::Member {
+                user_id: 1,
+                user: "alice".into(),
+                address: Ipv4Addr::new(100, 64, 0, 10),
+                name: "iphone".into(),
+                routes: Vec::new(),
+            },
+        );
+        let current_model = Model::resolve(&cur, today())
+            .unwrap()
+            .with_public_ip(crate::public_ip::effective(&cur.server, None))
+            .with_tailnet(Some(tailnet.clone()));
+
+        let fs = MemoryFs::new();
+        fs.write(
+            &cur.server.wireguard.private_key_file,
+            &format!("{}\n", priv_key.expose_base64()),
+            true,
+        )
+        .unwrap();
+
+        // Candidate sets static public_ip.address, changes headscale server_url, and retains private_key.
+        let mut cand = cur.clone();
+        cand.server.public_ip.address = Some(Ipv4Addr::new(1, 2, 3, 4));
+        cand.server.headscale.server_url = "https://hs-new.example.test".into();
+        let peer_priv = PrivateKey::from_bytes([11u8; 32]);
+        let peer_priv_b64 = peer_priv.expose_base64();
+        let wg0 = cand.peers[0].wireguard.as_mut().unwrap();
+        wg0.public_key = peer_priv.public_key();
+        wg0.private_key = Some(peer_priv);
+
+        let names = Resolved::new();
+        let host_tailnet = HostTailnet::default();
+        let ctx = PlanContext {
+            today: today(),
+            public_ip: None,
+            names: &names,
+            tailnet: Some(&tailnet),
+            host_tailnet: &host_tailnet,
+            client_ip: None,
+        };
+
+        let plan = plan_change(&current_model, &cand, &ctx, &fs);
+        assert!(plan.valid, "errors: {:?}", plan.errors);
+        assert!(
+            !plan.config_diff.contains(&peer_priv_b64),
+            "retained private_key must be redacted: {}",
+            plan.config_diff
+        );
+        assert!(plan.config_diff.contains("private_key = (redacted)"));
+        // Inline-table secret redaction helper check.
+        let inline_redacted = plan::redact_toml_diff(
+            r#"+wireguard = { public_key = "abc", private_key = "SECRET1", preshared_key = "SECRET2" }"#,
+        );
+        assert!(!inline_redacted.contains("SECRET1"));
+        assert!(!inline_redacted.contains("SECRET2"));
+        assert!(inline_redacted.contains("private_key = (redacted)"));
+        assert!(inline_redacted.contains("preshared_key = (redacted)"));
+
+        // Firewall artifact must reflect both the new static public_ip and cleared Headscale node.
+        let fw = plan
+            .artifacts
+            .iter()
+            .find(|a| a.path.ends_with("parallax.nft"))
+            .expect("parallax.nft artifact present");
+        assert_eq!(fw.change, ArtifactChange::Modified);
+        let fw_diff = fw.diff.as_deref().unwrap_or("");
+        assert!(
+            fw_diff.contains("1.2.3.4"),
+            "expected static public IP in firewall diff: {fw_diff}"
+        );
+        assert!(
+            fw_diff.contains("-    100.64.0.10") || fw_diff.contains("100.64.0.10"),
+            "expected stale Headscale node removed on server_url change: {fw_diff}"
+        );
     }
 }

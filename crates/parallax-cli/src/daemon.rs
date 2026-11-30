@@ -1372,7 +1372,10 @@ impl parallax_gui::server::GuiBackend for DaemonGuiBackend {
                             "current configuration failed validation: {e}"
                         ))
                     })?
-                    .with_public_ip(view.public_ip)
+                    .with_public_ip(parallax_core::public_ip::effective(
+                        &view.config.server,
+                        view.public_ip,
+                    ))
                     .with_names(view.names.clone())
                     .with_tailnet(view.tailnet.as_deref().cloned())
                     .with_host_tailnet(view.host_tailnet.clone());
@@ -1448,8 +1451,8 @@ async fn pump_gui_events(
     loop {
         tokio::select! {
             biased;
-            _ = stop.changed() => {
-                if *stop.borrow() {
+            res = stop.changed() => {
+                if res.is_err() || *stop.borrow() {
                     return;
                 }
             }

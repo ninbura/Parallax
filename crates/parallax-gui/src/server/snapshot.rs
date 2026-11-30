@@ -38,7 +38,10 @@ pub(crate) async fn api_snapshot(State(state): State<GuiState>, headers: HeaderM
 pub fn build_snapshot(view: &SnapshotView) -> Result<DashboardSnapshot, String> {
     let model = Model::resolve(&view.config, view.today)
         .map_err(|e| format!("configuration validation failed: {e}"))?
-        .with_public_ip(view.public_ip)
+        .with_public_ip(parallax_core::public_ip::effective(
+            &view.config.server,
+            view.public_ip,
+        ))
         .with_names(view.names.clone())
         .with_tailnet(view.tailnet.as_deref().cloned())
         .with_host_tailnet(view.host_tailnet.clone());

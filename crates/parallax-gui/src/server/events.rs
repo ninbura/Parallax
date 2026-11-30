@@ -9,7 +9,7 @@ use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::State;
@@ -29,6 +29,7 @@ use super::security::{
 use super::{GuiState, StateEvent};
 
 const SSE_KEEPALIVE: Duration = Duration::from_secs(25);
+const SSE_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const SSE_CHANNEL_CAPACITY: usize = 16;
 
 struct ChannelBody {
@@ -61,6 +62,29 @@ fn format_state_event(ev: &StateEvent) -> Bytes {
     Bytes::from(format!("event: state\ndata: {json}\n\n"))
 }
 
+async fn send_frame(tx: &mpsc::Sender<Bytes>, frame: Bytes) -> bool {
+    tokio::select! {
+        biased;
+        _ = tx.closed() => false,
+        res = tokio::time::timeout(SSE_SEND_TIMEOUT, tx.send(frame)) => {
+            matches!(res, Ok(Ok(())))
+        }
+    }
+}
+
+async fn session_still_valid(state: &GuiState, session_token: Option<&str>) -> bool {
+    let Some(tok) = session_token else {
+        return true;
+    };
+    state
+        .auth
+        .validate_session(tok, now_unix_secs())
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 pub(crate) async fn api_events(State(state): State<GuiState>, headers: HeaderMap) -> Response {
     if let Err(resp) = require_auth(&state, &headers).await {
         return resp;
@@ -84,11 +108,7 @@ pub(crate) async fn api_events(State(state): State<GuiState>, headers: HeaderMap
     let state_bg = state.clone();
     tokio::spawn(async move {
         let _permit = permit;
-        if tx
-            .send(Bytes::from_static(b"retry: 3000\n\n"))
-            .await
-            .is_err()
-        {
+        if !send_frame(&tx, Bytes::from_static(b"retry: 3000\n\n")).await {
             return;
         }
 
@@ -99,13 +119,13 @@ pub(crate) async fn api_events(State(state): State<GuiState>, headers: HeaderMap
                     revision: view.revision,
                     apply_error: view.apply_error,
                 };
-                let _ = tx.send(format_state_event(&ev)).await;
+                let _ = send_frame(&tx, format_state_event(&ev)).await;
             }
             return;
         };
 
         let initial = sub.borrow_and_update().clone();
-        if tx.send(format_state_event(&initial)).await.is_err() {
+        if !send_frame(&tx, format_state_event(&initial)).await {
             return;
         }
 
@@ -113,37 +133,43 @@ pub(crate) async fn api_events(State(state): State<GuiState>, headers: HeaderMap
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Consume the immediate first tick.
         keepalive.tick().await;
+        let mut last_validated = Instant::now();
 
         loop {
             tokio::select! {
                 biased;
                 _ = tx.closed() => return,
+                _ = keepalive.tick() => {
+                    if !session_still_valid(&state_bg, session_token.as_deref()).await {
+                        let _ = send_frame(
+                            &tx,
+                            Bytes::from_static(b"event: auth_expired\ndata: {}\n\n"),
+                        )
+                        .await;
+                        return;
+                    }
+                    last_validated = Instant::now();
+                    if !send_frame(&tx, Bytes::from_static(b": keepalive\n\n")).await {
+                        return;
+                    }
+                }
                 changed = sub.changed() => {
                     if changed.is_err() {
                         return;
                     }
-                    let ev = sub.borrow_and_update().clone();
-                    if tx.send(format_state_event(&ev)).await.is_err() {
-                        return;
-                    }
-                }
-                _ = keepalive.tick() => {
-                    if let Some(tok) = session_token.as_deref() {
-                        let valid = state_bg
-                            .auth
-                            .validate_session(tok, now_unix_secs())
-                            .await
-                            .ok()
-                            .flatten()
-                            .is_some();
-                        if !valid {
-                            let _ = tx
-                                .send(Bytes::from_static(b"event: auth_expired\ndata: {}\n\n"))
-                                .await;
+                    if last_validated.elapsed() >= SSE_KEEPALIVE {
+                        if !session_still_valid(&state_bg, session_token.as_deref()).await {
+                            let _ = send_frame(
+                                &tx,
+                                Bytes::from_static(b"event: auth_expired\ndata: {}\n\n"),
+                            )
+                            .await;
                             return;
                         }
+                        last_validated = Instant::now();
                     }
-                    if tx.send(Bytes::from_static(b": keepalive\n\n")).await.is_err() {
+                    let ev = sub.borrow_and_update().clone();
+                    if !send_frame(&tx, format_state_event(&ev)).await {
                         return;
                     }
                 }

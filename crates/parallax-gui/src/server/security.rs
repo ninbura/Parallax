@@ -333,9 +333,17 @@ pub(crate) fn check_same_origin(
             }
             return Err("Origin header is not permitted.");
         }
-        let Some((_, rest)) = origin.split_once("://") else {
+        let Some((origin_scheme, rest)) = origin.split_once("://") else {
             return Err("Origin header is not permitted.");
         };
+        let expected_scheme = if is_https_request(state, headers, ext) {
+            "https"
+        } else {
+            "http"
+        };
+        if !origin_scheme.eq_ignore_ascii_case(expected_scheme) {
+            return Err("Cross-origin request rejected.");
+        }
         let origin_auth = rest.split('/').next().unwrap_or("");
         let host = headers
             .get(HOST)

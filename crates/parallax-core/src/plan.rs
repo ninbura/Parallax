@@ -74,7 +74,8 @@ pub fn unified_diff(old: &str, new: &str) -> String {
         .to_string()
 }
 
-/// Hide inline private and preshared keys in a unified TOML configuration diff.
+/// Hide inline private and preshared keys in a unified TOML configuration diff,
+/// covering both standalone `key = "..."` lines and inline-table entries.
 pub fn redact_toml_diff(diff: &str) -> String {
     diff.lines()
         .map(|line| {
@@ -83,10 +84,60 @@ pub fn redact_toml_diff(diff: &str) -> String {
                 let key = body.split('=').next().unwrap_or_default().trim_end();
                 format!("{}{key} = (redacted)\n", &line[..line.len() - body.len()])
             } else {
-                format!("{line}\n")
+                let redacted = redact_inline_field(line, "private_key");
+                let redacted = redact_inline_field(&redacted, "preshared_key");
+                format!("{redacted}\n")
             }
         })
         .collect()
+}
+
+fn redact_inline_field(line: &str, field: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(pos) = rest.find(field) {
+        let before = &rest[..pos];
+        let boundary_ok = before
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let after_field = &rest[pos + field.len()..];
+        if !boundary_ok {
+            out.push_str(&rest[..pos + field.len()]);
+            rest = after_field;
+            continue;
+        }
+        let ws = after_field.trim_start_matches([' ', '\t']);
+        let Some(after_eq) = ws.strip_prefix('=') else {
+            out.push_str(&rest[..pos + field.len()]);
+            rest = after_field;
+            continue;
+        };
+        let val_start = after_eq.trim_start_matches([' ', '\t']);
+        if let Some(after_quote) = val_start.strip_prefix('"') {
+            out.push_str(before);
+            out.push_str(field);
+            out.push_str(" = (redacted)");
+            let mut escaped = false;
+            let mut end = after_quote.len();
+            for (idx, ch) in after_quote.char_indices() {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    end = idx + 1;
+                    break;
+                }
+            }
+            rest = &after_quote[end..];
+        } else {
+            out.push_str(&rest[..pos + field.len()]);
+            rest = after_field;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Unified diff between two serialized configurations, with inline keys redacted.

@@ -869,6 +869,54 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
 
+        // CSRF middleware also rejects mismatched Origin schemes (both direct HTTP
+        // and behind a loopback HTTPS reverse proxy).
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header(HOST, "127.0.0.1:20568")
+                .header(ORIGIN, "https://127.0.0.1:20568")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header(HOST, "127.0.0.1:20568")
+                .header("x-forwarded-proto", "https")
+                .header("x-forwarded-host", "parallax.example.test")
+                .header(ORIGIN, "http://parallax.example.test")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header(HOST, "127.0.0.1:20568")
+                .header("x-forwarded-proto", "https")
+                .header("x-forwarded-host", "parallax.example.test")
+                .header(ORIGIN, "https://parallax.example.test")
+                .body(Body::from(r#"{"password":"super-secret-password"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
         // Favicon, manifest, and theme boot script serve cleanly with security headers.
         for (uri, ct) in [
             ("/favicon.svg", "image/svg+xml"),
