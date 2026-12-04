@@ -1,10 +1,10 @@
-# Maintainer: Parallax maintainers <https://github.com/ninbura/Parallax/issues>
+# Maintainer: Parallax maintainers <https://github.com/parallax-vpn/parallax-server/issues>
 pkgname=parallax-bin
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='WireGuard and Tailscale (Headscale) VPN gateway with subnet remapping, DNS rewriting and named grants'
 arch=('x86_64' 'aarch64')
-url='https://github.com/ninbura/Parallax'
+url='https://github.com/parallax-vpn/parallax-server'
 license=('MIT OR Apache-2.0')
 depends=('systemd' 'nftables' 'wireguard-tools' 'iproute2')
 optdepends=(
@@ -18,7 +18,7 @@ options=('!strip' '!debug')
 install=parallax-bin.install
 
 source=(
-  "Parallax-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz"
+  "parallax-server-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz"
   "parallax-${pkgver}-THIRD-PARTY-LICENSES::${url}/releases/download/v${pkgver}/THIRD-PARTY-LICENSES"
 )
 source_x86_64=(
@@ -48,7 +48,7 @@ package() {
 
   install -Dm755 "${srcdir}/parallax-${pkgver}-linux-${bin_arch}" "${pkgdir}/usr/bin/parallax"
 
-  local src="${srcdir}/Parallax-${pkgver}"
+  local src="${srcdir}/parallax-server-${pkgver}"
   install -Dm644 "${src}/packaging/systemd/parallax.service" "${pkgdir}/usr/lib/systemd/system/parallax.service"
   install -Dm644 "${src}/packaging/systemd/parallax-tailscaled.service" "${pkgdir}/usr/lib/systemd/system/parallax-tailscaled.service"
   install -Dm644 "${src}/packaging/tailscale/tailscaled.json" "${pkgdir}/usr/share/parallax/tailscaled.json"

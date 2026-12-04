@@ -8,9 +8,9 @@ passes on the tagged commit first.
 
 | Where | What |
 |---|---|
-| [GitHub Release](https://github.com/ninbura/Parallax/releases) | `parallax-X.Y.Z-linux-amd64` and `-arm64` (static, musl), the `.deb` and Arch package for both, `THIRD-PARTY-LICENSES`, `SHA256SUMS` |
-| `ghcr.io/ninbura/parallax` | the gateway image, amd64 and arm64, built from the same static binaries |
-| `ghcr.io/ninbura/parallax-headscale` | Headscale from the commit `docker/headscale.Dockerfile` pins, amd64 and arm64 |
+| [GitHub Release](https://github.com/parallax-vpn/parallax-server/releases) | `parallax-X.Y.Z-linux-amd64` and `-arm64` (static, musl), the `.deb` and Arch package for both, `THIRD-PARTY-LICENSES`, `SHA256SUMS` |
+| `ghcr.io/parallax-vpn/parallax` | the gateway image, amd64 and arm64, built from the same static binaries |
+| `ghcr.io/parallax-vpn/parallax-headscale` | Headscale from the commit `docker/headscale.Dockerfile` pins, amd64 and arm64 |
 
 Both images get the tag `X.Y.Z`, and `X.Y` and `latest` when no newer
 release already has them, so a patch for an older line doesn't move
@@ -78,8 +78,8 @@ it opens, and an older binary refuses a newer database, so take a backup
 With the GitHub CLI:
 
 ```sh
-gh attestation verify parallax_X.Y.Z-1_amd64.deb --repo ninbura/Parallax
-gh attestation verify oci://ghcr.io/ninbura/parallax:X.Y.Z --repo ninbura/Parallax
+gh attestation verify parallax_X.Y.Z-1_amd64.deb --repo parallax-vpn/parallax-server
+gh attestation verify oci://ghcr.io/parallax-vpn/parallax:X.Y.Z --repo parallax-vpn/parallax-server
 ```
 
 Without it, `sha256sum -c SHA256SUMS --ignore-missing` next to the download

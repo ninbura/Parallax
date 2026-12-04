@@ -6,7 +6,7 @@
 # hardening (NETNS_DAEMON=unit), so keep the sandboxing lines here.
 [Unit]
 Description=Tailscale client for Parallax (the subnet router)
-Documentation=https://github.com/ninbura/Parallax/blob/main/docs/native.md
+Documentation=https://github.com/parallax-vpn/parallax-server/blob/main/docs/native.md
 Wants=network-pre.target
 After=network-pre.target NetworkManager.service systemd-resolved.service
 Before=parallax.service

@@ -19,12 +19,12 @@ covers what differs from Docker.
 ## Install
 
 Packages and static binaries for x86_64 and aarch64 are on the
-[releases page](https://github.com/ninbura/Parallax/releases), with a
+[releases page](https://github.com/parallax-vpn/parallax-server/releases), with a
 `SHA256SUMS` file. To check a download was built by this repository's CI
 (needs the GitHub CLI; [releasing.md](releasing.md)):
 
 ```sh
-gh attestation verify parallax_<version>-1_amd64.deb --repo ninbura/Parallax
+gh attestation verify parallax_<version>-1_amd64.deb --repo parallax-vpn/parallax-server
 ```
 
 **Debian, Ubuntu:**

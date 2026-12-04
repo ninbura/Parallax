@@ -36,7 +36,7 @@ ENV PARALLAX_CONFIG=/etc/parallax/parallax.toml \
 VOLUME ["/etc/parallax", "/var/lib/parallax", "/var/lib/tailscale"]
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/parallax-entrypoint"]
 CMD ["run"]
-LABEL org.opencontainers.image.source=https://github.com/ninbura/Parallax \
+LABEL org.opencontainers.image.source=https://github.com/parallax-vpn/parallax-server \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 
 FROM runtime AS release

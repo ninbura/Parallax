@@ -5,7 +5,7 @@
 # the sandboxing lines here and nowhere else.
 [Unit]
 Description=Parallax gateway (WireGuard, DNS and HTTPS proxy)
-Documentation=https://github.com/ninbura/Parallax/blob/main/docs/native.md
+Documentation=https://github.com/parallax-vpn/parallax-server/blob/main/docs/native.md
 Wants=network-online.target
 # The subnet router, if this machine has one: Parallax's own or the host's.
 # Ordering only; the daemon keeps trying while it's down.

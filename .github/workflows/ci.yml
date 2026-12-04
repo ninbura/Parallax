@@ -477,7 +477,7 @@ jobs:
           mkdir -p "$work/srcdest"
           # Build the source tarball directly from the checkout (archlinux:latest
           # has no git, so actions/checkout downloads files without .git).
-          tar --exclude='./dist' --exclude='./.git' --transform="s,^\.,Parallax-${version}," -czf "$work/srcdest/Parallax-${version}.tar.gz" .
+          tar --exclude='./dist' --exclude='./.git' --transform="s,^\.,parallax-server-${version}," -czf "$work/srcdest/parallax-server-${version}.tar.gz" .
           cp dist/parallax "$work/srcdest/parallax-${version}-linux-amd64"
           cp dist/THIRD-PARTY-LICENSES "$work/srcdest/parallax-${version}-THIRD-PARTY-LICENSES"
           chown -R builder:builder "$work"
