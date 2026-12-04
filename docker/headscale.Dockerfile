@@ -46,7 +46,7 @@ COPY --from=build /headscale /usr/local/bin/headscale
 # change (ADR 0017); other subcommands run Headscale directly.
 COPY headscale-entrypoint.sh /usr/local/bin/parallax-headscale-entrypoint
 COPY --from=build /licenses /usr/share/licenses/headscale
-LABEL org.opencontainers.image.source=https://github.com/ninbura/Parallax \
+LABEL org.opencontainers.image.source=https://github.com/parallax-vpn/parallax-server \
       org.opencontainers.image.licenses=BSD-3-Clause
 VOLUME ["/var/lib/headscale"]
 ENTRYPOINT ["/usr/local/bin/parallax-headscale-entrypoint"]

@@ -8,7 +8,7 @@
 #   docker compose -f compose.yml -f compose.build.yml up -d --build
 services:
   parallax:
-    image: ghcr.io/ninbura/parallax:${PARALLAX_VERSION:-latest}
+    image: ghcr.io/parallax-vpn/parallax:${PARALLAX_VERSION:-latest}
     container_name: parallax
     restart: unless-stopped
     # Host networking: wg0 and tailscale0 live next to the LAN interface, and
@@ -60,7 +60,7 @@ services:
     # cert` and HTTPS `tailscale serve` (headscale.Dockerfile, ADR 0014).
     # Parallax's Headscale client is written against that commit, so the two
     # images are released together under one version.
-    image: ghcr.io/ninbura/parallax-headscale:${PARALLAX_VERSION:-latest}
+    image: ghcr.io/parallax-vpn/parallax-headscale:${PARALLAX_VERSION:-latest}
     container_name: headscale
     restart: unless-stopped
     command: serve

@@ -154,8 +154,8 @@ sudo docker compose up -d parallax
 sudo docker compose logs -f parallax
 ```
 
-Compose pulls the released images from GHCR (`ghcr.io/ninbura/parallax` and
-`ghcr.io/ninbura/parallax-headscale`, tag `latest`). To pin a release until you
+Compose pulls the released images from GHCR (`ghcr.io/parallax-vpn/parallax` and
+`ghcr.io/parallax-vpn/parallax-headscale`, tag `latest`). To pin a release until you
 choose to upgrade, put `PARALLAX_VERSION=<version>` (for example `0.1.0`) in
 `docker/.env`. [releasing.md](releasing.md) shows how to verify an image's
 build provenance attestation. To build both images from your checkout instead,
