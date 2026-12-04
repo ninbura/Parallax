@@ -4,6 +4,25 @@ For humans and agents (Claude Code, Codex and Antigravity all read this file).
 Design lives in `docs/design.md` and `docs/adr/`; read those before changing
 the model or a generator.
 
+## Maintainers (`parallax-lab`)
+
+Primary maintainers (`@ninbura`, `@britonbaker`) keep private planning and
+workflow notes in `git@github.com:parallax-vpn/parallax-lab.git`.
+
+- If `~/.config/parallax/lab-path` exists (one line with the local path to
+  `parallax-lab`), run `git -C <path> pull --ff-only` and read `<path>/README.md`
+  before starting work. If `~/.config/parallax/private-lab-path` also exists on
+  the machine, pull and read its `README.md` too.
+- If `~/.config/parallax/lab-path` is missing and the user is a primary
+  maintainer (or asks to link the lab), **first ask** whether they already have
+  `parallax-lab` cloned somewhere on the machine. If not, clone
+  `git@github.com:parallax-vpn/parallax-lab.git` into the same parent directory
+  as the main Parallax checkout (resolve via `git rev-parse --git-common-dir` so
+  it works from git worktrees), write the absolute path to
+  `~/.config/parallax/lab-path`, and read its `README.md`.
+- Outside contributors can ignore this section. Never commit anything from
+  `parallax-lab` or a personal lab into this public repo.
+
 ## Before you push
 
 ```sh
