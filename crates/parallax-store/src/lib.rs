@@ -42,6 +42,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_log_dns.sql"),
     include_str!("../migrations/0009_tailscale_users.sql"),
     include_str!("../migrations/0010_gui.sql"),
+    include_str!("../migrations/0011_gui_session_device.sql"),
+    include_str!("../migrations/0012_gui_peer_icons.sql"),
 ];
 
 /// Tables holding what the daemon learned on this machine, not

@@ -10,7 +10,7 @@ use dioxus::prelude::*;
 use crate::types::PlanPreview;
 
 use super::components::{
-    ActionButton, AlertKind, Badge, BadgeTone, ButtonVariant, InlineAlert, ModalShell,
+    ActionButton, AlertKind, ButtonVariant, InlineAlert, ModalShell, Status, StatusPill,
 };
 
 #[component]
@@ -117,7 +117,7 @@ pub fn PlanApplyModal(
 
             if needs_lockout_ack {
                 div { class: "p-3.5 rounded-lg bg-px-crimson-soft border border-px-crimson-ring space-y-2.5 text-xs",
-                    div { class: "font-semibold text-px-crimson uppercase tracking-wider text-[10px]",
+                    div { class: "font-semibold text-px-crimson uppercase tracking-wider text-xs",
                         "GUI Self-Lockout Guard"
                     }
                     for w in &plan.lockout_warnings {
@@ -147,7 +147,7 @@ pub fn PlanApplyModal(
 
             if !plan.new_warnings.is_empty() {
                 div { class: "p-3 rounded-lg bg-px-amber-soft border border-px-border text-xs space-y-1",
-                    div { class: "font-semibold text-px-amber uppercase tracking-wider text-[10px]",
+                    div { class: "font-semibold text-px-amber uppercase tracking-wider text-xs",
                         "New Validation Warnings ({plan.new_warnings.len()})"
                     }
                     for w in &plan.new_warnings {
@@ -159,15 +159,15 @@ pub fn PlanApplyModal(
             // Redacted TOML config diff
             div { class: "space-y-1.5",
                 div { class: "flex items-center justify-between",
-                    span { class: "text-[10px] font-semibold uppercase tracking-wider text-px-muted",
+                    span { class: "px-label",
                         "Configuration Diff (secrets redacted)"
                     }
                     if !plan.has_changes {
-                        Badge { label: "no changes".to_string(), tone: BadgeTone::Neutral }
+                        StatusPill { label: "no changes".to_string(), tone: Status::Off }
                     }
                 }
                 if plan.config_diff.trim().is_empty() {
-                    div { class: "p-3 rounded-lg bg-px-canvas border border-px-border text-xs text-px-muted",
+                    div { class: "px-well text-xs text-px-muted",
                         "No configuration changes."
                     }
                 } else {
@@ -180,7 +180,7 @@ pub fn PlanApplyModal(
                 div { class: "space-y-2",
                     button {
                         r#type: "button",
-                        class: "text-xs font-medium text-px-ink-2 hover:text-px-ink cursor-pointer",
+                        class: "px-link-quiet",
                         onclick: move |_| {
                             let cur = *show_artifacts.read();
                             show_artifacts.set(!cur);
@@ -196,20 +196,20 @@ pub fn PlanApplyModal(
                             for art in changed_artifacts {
                                 div {
                                     key: "{art.path}",
-                                    class: "rounded-lg border border-px-border bg-px-canvas p-2.5 space-y-1.5",
+                                    class: "px-well space-y-1.5",
                                     div { class: "flex items-center justify-between gap-2 text-xs",
-                                        span { class: "tabular-mono text-px-ink font-medium truncate", "{art.path}" }
-                                        Badge {
+                                        super::components::MidClip { class: "tabular-mono text-px-ink font-medium", text: art.path.clone() }
+                                        StatusPill {
                                             label: art.change.clone(),
                                             tone: match art.change.as_str() {
-                                                "created" => BadgeTone::Emerald,
-                                                "removed" => BadgeTone::Crimson,
-                                                _ => BadgeTone::Amber,
+                                                "created" => Status::Ok,
+                                                "removed" => Status::Err,
+                                                _ => Status::Wait,
                                             },
                                         }
                                     }
                                     if art.secret {
-                                        div { class: "text-[11px] text-px-muted italic",
+                                        div { class: "text-xs text-px-muted italic",
                                             "Contents redacted (artifact holds private or preshared keys)."
                                         }
                                     } else if let Some(d) = &art.diff {
@@ -228,7 +228,7 @@ pub fn PlanApplyModal(
 #[component]
 fn DiffBlock(diff: String) -> Element {
     rsx! {
-        pre { class: "p-3 rounded-lg bg-px-canvas border border-px-border text-[11px] tabular-mono overflow-x-auto max-h-64 overflow-y-auto leading-relaxed",
+        pre { class: "px-well text-xs tabular-mono overflow-x-auto max-h-64 overflow-y-auto leading-relaxed",
             for (idx, line) in diff.lines().enumerate() {
                 {
                     let cls = if line.starts_with('+') && !line.starts_with("+++") {

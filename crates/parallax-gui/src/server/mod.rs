@@ -199,16 +199,54 @@ pub fn router(state: GuiState) -> Router {
         .route("/grants", get(pages::index_page))
         .route("/networks", get(pages::index_page))
         .route("/logs", get(pages::index_page))
+        .route("/settings", get(pages::index_page))
         .route("/healthz", get(pages::healthz))
-        .route("/favicon.svg", get(pages::favicon_svg))
+        .route("/favicon.ico", get(pages::gateway_icon))
+        .route("/favicon-32.png", get(pages::gateway_icon))
+        .route("/favicon-180.png", get(pages::gateway_icon))
+        .route("/favicon.svg", get(pages::gateway_icon))
+        .route("/apple-touch-icon.png", get(pages::gateway_icon))
+        .route("/icon-192.png", get(pages::gateway_icon))
+        .route("/icon-512.png", get(pages::gateway_icon))
+        .route("/icon-maskable-512.png", get(pages::gateway_icon))
+        .route("/favicon-connected.svg", get(pages::gateway_icon))
+        .route("/favicon-connected-32.png", get(pages::gateway_icon))
+        .route("/favicon-connecting.svg", get(pages::gateway_icon))
+        .route("/favicon-connecting-32.png", get(pages::gateway_icon))
+        .route("/favicon-disconnected.svg", get(pages::gateway_icon))
+        .route("/favicon-disconnected-32.png", get(pages::gateway_icon))
+        .route("/favicon-attention.svg", get(pages::gateway_icon))
+        .route("/favicon-attention-32.png", get(pages::gateway_icon))
+        .route("/brand/{name}", get(pages::brand_asset))
         .route("/manifest.webmanifest", get(pages::manifest_webmanifest))
         .route("/assets/boot.js", get(pages::asset_boot_js))
         .route("/assets/theme.js", get(pages::asset_theme_js))
+        .route("/assets/bead.js", get(pages::asset_bead_js))
+        .route("/assets/signin.js", get(pages::asset_signin_js))
+        .route(
+            "/assets/fonts/Allo-latin.woff2",
+            get(pages::asset_allo_woff2),
+        )
+        .route("/assets/kubai/{*path}", get(pages::asset_kubai))
         .route("/assets/{*path}", get(pages::asset_embedded))
         .route("/api/auth/status", get(auth::api_auth_status))
         .route("/api/auth/setup", post(auth::api_auth_setup))
         .route("/api/auth/login", post(auth::api_auth_login))
         .route("/api/auth/logout", post(auth::api_auth_logout))
+        .route("/api/auth/password", post(auth::api_auth_password))
+        .route("/api/auth/sessions", get(auth::api_auth_sessions))
+        .route(
+            "/api/auth/sessions/revoke",
+            post(auth::api_auth_revoke_session),
+        )
+        .route(
+            "/api/auth/sessions/revoke-others",
+            post(auth::api_auth_revoke_others),
+        )
+        .route(
+            "/api/peer-icons",
+            get(auth::api_peer_icons).post(auth::api_set_peer_icon),
+        )
         .route("/api/snapshot", get(snapshot::api_snapshot))
         .route("/api/logs", get(logs::api_logs))
         .route("/api/events", get(events::api_events))
@@ -512,7 +550,7 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(hdrs.get("x-frame-options").unwrap(), "DENY");
-        assert!(html.contains("Set Up Parallax Admin"), "{html}");
+        assert!(html.contains("Set up Parallax"), "{html}");
         assert!(html.contains("/assets/theme.js"), "{html}");
         assert!(html.contains("/manifest.webmanifest"), "{html}");
         assert!(token_path.exists(), "setup token file should be created");
@@ -628,6 +666,8 @@ mod tests {
         assert_eq!(snap.topology.grants.len(), 2);
 
         // Authenticated SSR renders the requested URL route directly.
+        // `/` lands on Overview by default, includes PWA meta tags and mobile
+        // navigation, and never auto-opens the inspector on load.
         let (st, _, html) = call(
             &mut app,
             Request::builder()
@@ -639,11 +679,123 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
         assert!(
+            html.contains("<title>Overview · Parallax</title>"),
+            "{html}"
+        );
+        // (the server render has no live connection yet, so the banner says it is connecting)
+        assert!(html.contains("Connecting to the gateway"), "{html}");
+        assert!(html.contains("viewport-fit=cover"), "{html}");
+        assert!(html.contains("apple-mobile-web-app-capable"), "{html}");
+        assert!(html.contains("href=\"/brand/mark-color.svg\""), "{html}");
+        assert!(html.contains("href=\"/apple-touch-icon.png\""), "{html}");
+        assert!(html.contains("Open navigation menu"), "{html}");
+        assert!(html.contains("Expand sidebar"), "{html}");
+        assert!(html.contains("Pane tabs"), "{html}");
+        assert!(html.contains("Notifications"), "{html}");
+        assert!(
+            !html.contains("What can this peer reach?"),
+            "inspector must not auto-open on initial load"
+        );
+
+        let (st, _, html) = call(
+            &mut app,
+            Request::builder()
+                .uri("/settings")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            html.contains("<title>Settings · Parallax</title>"),
+            "{html}"
+        );
+        assert!(html.contains("Settings sections"), "{html}");
+        assert!(html.contains("Change password"), "{html}");
+
+        // Brand & gateway icon routes serve the embedded official assets.
+        for (uri, expected_ct) in [
+            ("/favicon.ico", "image/x-icon"),
+            ("/favicon-32.png", "image/png"),
+            ("/favicon-180.png", "image/png"),
+            ("/favicon.svg", "image/svg+xml"),
+            ("/apple-touch-icon.png", "image/png"),
+            ("/icon-192.png", "image/png"),
+            ("/icon-512.png", "image/png"),
+            ("/icon-maskable-512.png", "image/png"),
+            ("/favicon-connected.svg", "image/svg+xml"),
+            ("/favicon-connecting.svg", "image/svg+xml"),
+            ("/favicon-disconnected.svg", "image/svg+xml"),
+            ("/favicon-attention.svg", "image/svg+xml"),
+            ("/favicon-connected-32.png", "image/png"),
+            ("/brand/mark.svg", "image/svg+xml"),
+            ("/brand/mark-color.svg", "image/svg+xml"),
+            ("/brand/mark-color-32.png", "image/png"),
+            ("/brand/wordmark-dark.svg", "image/svg+xml"),
+            ("/brand/wordmark-light.svg", "image/svg+xml"),
+            ("/brand/lockup-dark.svg", "image/svg+xml"),
+            ("/brand/lockup-light.svg", "image/svg+xml"),
+            ("/brand/lockup-stacked-dark.svg", "image/svg+xml"),
+            ("/brand/lockup-stacked-light.svg", "image/svg+xml"),
+        ] {
+            let (st, hdrs, body) = call(
+                &mut app,
+                Request::builder().uri(uri).body(Body::empty()).unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "GET {uri}");
+            assert!(!body.is_empty(), "GET {uri} returned empty body");
+            let ct = hdrs
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(
+                ct.starts_with(expected_ct),
+                "GET {uri}: expected {expected_ct}, got {ct}"
+            );
+        }
+
+        let (st, _, html) = call(
+            &mut app,
+            Request::builder()
+                .uri("/topology")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
             html.contains("<title>Topology · Parallax</title>"),
             "{html}"
         );
         assert!(html.contains("sister-phone"), "{html}");
-        assert!(html.contains("What can this peer reach?"), "{html}");
+        assert!(html.contains("Topology stages"), "{html}");
+        assert!(
+            !html.contains("What can this peer reach?"),
+            "inspector must not auto-open on topology load"
+        );
+
+        let (st, _, html) = call(
+            &mut app,
+            Request::builder()
+                .uri("/peers")
+                .header(COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            html.contains("<title>Peers & Users · Parallax</title>"),
+            "{html}"
+        );
+        assert!(html.contains("sister-phone"), "{html}");
+        assert!(
+            !html.contains("What can this peer reach?"),
+            "inspector must not auto-open on peers load"
+        );
 
         let (st, _, html) = call(
             &mut app,
@@ -967,6 +1119,243 @@ mod tests {
         )
         .await;
         assert_eq!(st, StatusCode::OK);
+
+        // Password change: two browsers signed in, A changes the password.
+        let login = |pw: &'static str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::from(format!(r#"{{"password":"{pw}"}}"#)))
+                .unwrap()
+        };
+        let cookie_of = |h: &HeaderMap| {
+            h.get(SET_COOKIE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        let change = |cookie: &str, body: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/password")
+                .header(CONTENT_TYPE, "application/json")
+                .header("sec-fetch-site", "same-origin")
+                .header(COOKIE, cookie)
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let snapshot_with = |cookie: &str| {
+            Request::builder()
+                .uri("/api/snapshot")
+                .header(COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (st, hdrs, _) = call(&mut app, login("super-secret-password")).await;
+        assert_eq!(st, StatusCode::OK);
+        let cookie_a = cookie_of(&hdrs);
+        let (st, hdrs, _) = call(&mut app, login("super-secret-password")).await;
+        assert_eq!(st, StatusCode::OK);
+        let cookie_b = cookie_of(&hdrs);
+
+        // Not signed in: 401.
+        let (st, _, _) = call(
+            &mut app,
+            change("parallax_session=nope", r#"{"current_password":"super-secret-password","new_password":"brand-new-password"}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        // From another site: 403.
+        let mut req = change(
+            &cookie_a,
+            r#"{"current_password":"super-secret-password","new_password":"brand-new-password"}"#,
+        );
+        req.headers_mut().insert(
+            "sec-fetch-site",
+            axum::http::HeaderValue::from_static("cross-site"),
+        );
+        let (st, _, _) = call(&mut app, req).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        // Wrong current password: 401, nothing changes.
+        let (st, _, body) = call(
+            &mut app,
+            change(
+                &cookie_a,
+                r#"{"current_password":"wrong-password","new_password":"brand-new-password"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{body}");
+        assert!(body.contains("Current password is wrong"), "{body}");
+        // Too short: 400.
+        let (st, _, _) = call(
+            &mut app,
+            change(
+                &cookie_a,
+                r#"{"current_password":"super-secret-password","new_password":"short"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Change keeping other browsers signed in: A gets a new session, B keeps working.
+        let (st, hdrs, body) = call(
+            &mut app,
+            change(&cookie_a, r#"{"current_password":"super-secret-password","new_password":"brand-new-password","sign_out_others":false}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let cookie_a2 = cookie_of(&hdrs);
+        assert_ne!(cookie_a2, cookie_a);
+        assert_eq!(
+            call(&mut app, snapshot_with(&cookie_a)).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&mut app, snapshot_with(&cookie_a2)).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&mut app, snapshot_with(&cookie_b)).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&mut app, login("brand-new-password")).await.0,
+            StatusCode::OK
+        );
+
+        // Change signing everyone else out (the default): B is signed out, A stays in.
+        let (st, hdrs, body) = call(
+            &mut app,
+            change(&cookie_a2, r#"{"current_password":"brand-new-password","new_password":"super-secret-password"}"#),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let cookie_a3 = cookie_of(&hdrs);
+        assert_eq!(
+            call(&mut app, snapshot_with(&cookie_b)).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&mut app, snapshot_with(&cookie_a3)).await.0,
+            StatusCode::OK
+        );
+
+        // Sessions: two more browsers sign in; the list names each and marks this one.
+        let mut req = login("super-secret-password");
+        req.headers_mut().insert(
+            axum::http::header::USER_AGENT,
+            axum::http::HeaderValue::from_static(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
+            ),
+        );
+        let (st, hdrs, _) = call(&mut app, req).await;
+        assert_eq!(st, StatusCode::OK);
+        let cookie_phone = cookie_of(&hdrs);
+        let (_, hdrs, _) = call(&mut app, login("super-secret-password")).await;
+        let cookie_c = cookie_of(&hdrs);
+        let sessions_with = |cookie: &str| {
+            Request::builder()
+                .uri("/api/auth/sessions")
+                .header(COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (st, _, body) = call(&mut app, sessions_with(&cookie_a3)).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let list: crate::types::SessionsResponse = serde_json::from_str(&body).unwrap();
+        assert_eq!(list.sessions.len(), 3, "{body}");
+        assert_eq!(list.sessions.iter().filter(|s| s.current).count(), 1);
+        assert!(
+            list.sessions.iter().any(|s| s.device == "Safari on iPhone"),
+            "{body}"
+        );
+        let phone_id = list
+            .sessions
+            .iter()
+            .find(|s| s.device == "Safari on iPhone")
+            .unwrap()
+            .id
+            .clone();
+        let this_id = list.sessions.iter().find(|s| s.current).unwrap().id.clone();
+        assert_eq!(
+            call(&mut app, sessions_with("parallax_session=nope"))
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        let revoke = |cookie: &str, body: String| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/sessions/revoke")
+                .header(CONTENT_TYPE, "application/json")
+                .header("sec-fetch-site", "same-origin")
+                .header(COOKIE, cookie)
+                .body(Body::from(body))
+                .unwrap()
+        };
+        // This browser can't revoke itself here; the phone can be signed out.
+        let (st, _, _) = call(
+            &mut app,
+            revoke(&cookie_a3, format!(r#"{{"id":"{this_id}"}}"#)),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) = call(
+            &mut app,
+            revoke(&cookie_a3, format!(r#"{{"id":"{phone_id}"}}"#)),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            call(&mut app, snapshot_with(&cookie_phone)).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let (st, _, _) = call(
+            &mut app,
+            revoke(&cookie_a3, format!(r#"{{"id":"{phone_id}"}}"#)),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        // From another site: refused.
+        let mut req = revoke(&cookie_a3, format!(r#"{{"id":"{phone_id}"}}"#));
+        req.headers_mut().insert(
+            "sec-fetch-site",
+            axum::http::HeaderValue::from_static("cross-site"),
+        );
+        assert_eq!(call(&mut app, req).await.0, StatusCode::FORBIDDEN);
+
+        // Sign out everywhere else: C is out, this browser stays in.
+        let (st, _, _) = call(
+            &mut app,
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/sessions/revoke-others")
+                .header("sec-fetch-site", "same-origin")
+                .header(COOKIE, &cookie_a3)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            call(&mut app, snapshot_with(&cookie_c)).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&mut app, snapshot_with(&cookie_a3)).await.0,
+            StatusCode::OK
+        );
+        let (_, _, body) = call(&mut app, sessions_with(&cookie_a3)).await;
+        let list: crate::types::SessionsResponse = serde_json::from_str(&body).unwrap();
+        assert_eq!(list.sessions.len(), 1, "{body}");
 
         // Favicon, manifest, and theme boot script serve cleanly with security headers.
         for (uri, ct) in [

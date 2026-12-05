@@ -2,21 +2,23 @@
 @source "../src";
 
 /*
- * Parallax Aperture design tokens (UniFi OS-inspired dark-first control room).
+ * Parallax web GUI design tokens aligned with the official Parallax brand
+ * palette (`assets/README.md`: near-black #0B0C0E, plate #1C1D1F/#161517,
+ * Bead grey #D9D9D9, ink #ECEEF2/#111214, Laser red #FF3B26).
  * Edit colors, radii, and fonts here and run `./dev/build-gui-assets.sh` to
  * restyle the entire web GUI without touching Rust.
  */
 :root {
-  --px-canvas: #0b0e13;
-  --px-rail: #090b10;
-  --px-surface: #12161f;
-  --px-elevated: #181e2a;
-  --px-hover: #1f2636;
-  --px-border: #222938;
-  --px-border-strong: #323c52;
-  --px-ink: #eef1f6;
-  --px-ink-2: #9aa4b5;
-  --px-muted: #667085;
+  --px-canvas: #101010;
+  --px-rail: #0c0c0c;
+  --px-surface: #181818;
+  --px-elevated: #1d1d1d;
+  --px-hover: #252525;
+  --px-border: #292929;
+  --px-border-strong: #3b3b3b;
+  --px-ink: #f1f1f2;
+  --px-ink-2: #a3a4a8;
+  --px-muted: #6e6f74;
   --px-crimson: #e8263c;
   --px-crimson-soft: rgba(232, 38, 60, 0.14);
   --px-crimson-ring: rgba(232, 38, 60, 0.42);
@@ -27,19 +29,26 @@
   --px-amber: #f59e0b;
   --px-amber-soft: rgba(245, 158, 11, 0.14);
   --px-wire-idle: rgba(154, 164, 181, 0.28);
+  /* primary button: an off-white key with printed grain */
+  --px-btn: #e8e8ea;
+  --px-btn-ink: #0c0c0c;
+  --px-btn-hi: rgba(255, 255, 255, 0.95);
+  --px-btn-lo: rgba(0, 0, 0, 0.22);
+  --px-btn-drop: 0 1px 2px rgba(0, 0, 0, 0.5), 0 6px 16px -6px rgba(0, 0, 0, 0.6);
+  --px-btn-grain: 0.1;
 }
 
 .light {
-  --px-canvas: #f3f5f8;
-  --px-rail: #e9ecf2;
+  --px-canvas: #f4f4f5;
+  --px-rail: #ebebec;
   --px-surface: #ffffff;
-  --px-elevated: #f7f8fb;
-  --px-hover: #ebeff6;
-  --px-border: #d8dee8;
-  --px-border-strong: #bac4d6;
-  --px-ink: #121620;
-  --px-ink-2: #4b5568;
-  --px-muted: #718096;
+  --px-elevated: #f8f8f9;
+  --px-hover: #ececee;
+  --px-border: #dcdcdf;
+  --px-border-strong: #c1c1c6;
+  --px-ink: #141518;
+  --px-ink-2: #505157;
+  --px-muted: #77787e;
   --px-crimson: #d91e36;
   --px-crimson-soft: rgba(217, 30, 54, 0.10);
   --px-crimson-ring: rgba(217, 30, 54, 0.36);
@@ -50,6 +59,20 @@
   --px-amber: #b45309;
   --px-amber-soft: rgba(180, 83, 9, 0.10);
   --px-wire-idle: rgba(75, 85, 104, 0.26);
+  --px-btn: #1a1b1e;
+  --px-btn-ink: #f4f4f5;
+  --px-btn-hi: rgba(255, 255, 255, 0.22);
+  --px-btn-lo: rgba(0, 0, 0, 0.55);
+  --px-btn-drop: 0 1px 2px rgba(20, 21, 24, 0.3), 0 6px 14px -6px rgba(20, 21, 24, 0.45);
+  --px-btn-grain: 0.12;
+}
+
+/* Allo by Josh Puckett (SIL OFL 1.1), Latin subset at roundness 45: headings only */
+@font-face {
+  font-family: "Allo";
+  src: url("/assets/fonts/Allo-latin.woff2") format("woff2");
+  font-weight: 500 850;
+  font-display: swap;
 }
 
 @theme {
@@ -73,6 +96,7 @@
   --color-px-amber: var(--px-amber);
   --color-px-amber-soft: var(--px-amber-soft);
   --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+  --font-display: "Allo", var(--font-sans);
   --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -82,6 +106,11 @@
     color: var(--px-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
+    min-height: 100dvh;
+  }
+
+  button, a {
+    -webkit-tap-highlight-color: transparent;
   }
 }
 
@@ -89,3 +118,808 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+
+/*
+ * Tactile primary button. A crisp highlight along the top edge and a shade along
+ * the bottom (inset, barely blurred), a fixed grain printed over the face, and
+ * continuous (superellipse) corners where the browser supports `corner-shape`.
+ */
+.px-btn {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--px-btn);
+  color: var(--px-btn-ink);
+  border-radius: 14px;
+  box-shadow:
+    inset 0 1px 0.5px var(--px-btn-hi),
+    inset 0 -1px 0.5px var(--px-btn-lo),
+    var(--px-btn-drop);
+  transition: filter 150ms ease, transform 160ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 120ms ease;
+}
+@supports (corner-shape: superellipse(1.4)) {
+  .px-btn {
+    border-radius: 14px;
+    corner-shape: superellipse(1.4);
+  }
+}
+.px-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 1.6 -.3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 160px 160px;
+  opacity: var(--px-btn-grain);
+}
+@media (hover: hover) and (pointer: fine) {
+  .px-btn:hover {
+    filter: brightness(1.04);
+  }
+}
+.px-btn:active {
+  transform: scale(0.97);
+  box-shadow:
+    inset 0 1px 0.5px var(--px-btn-lo),
+    inset 0 -1px 0.5px var(--px-btn-hi);
+}
+.px-btn:disabled {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .px-btn {
+    transition: filter 150ms ease, box-shadow 120ms ease;
+  }
+}
+.px-btn:focus-visible {
+  outline: 2px solid var(--px-ink-2);
+  outline-offset: 3px;
+}
+
+/* The sign-in porthole's edge: a hole cut into the glass, so its top lip is in shadow and its
+   bottom lip catches the light (the reverse would make it stand off the wall). */
+.px-port {
+  box-shadow:
+    inset 0 1px 0.5px rgba(0, 0, 0, 0.6),
+    inset 0 -1px 0.5px rgba(255, 255, 255, 0.1),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+}
+.light .px-port {
+  box-shadow:
+    inset 0 1px 0.5px rgba(0, 0, 0, 0.12),
+    inset 0 -1px 0.5px rgba(255, 255, 255, 0.9),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+/* cqw (hundredths of the port's width) sizes the rim's shading below, so it scales with the port. */
+.px-port { container-type: size; }
+/* The port's rim (3.5% of the port wide): the wall's own frosted glass rounding over into the opening,
+   not a separate ring. The wall's glass carries on under it, so it has the same frost; this only adds
+   the curve's shading (lit along the top, shaded along the bottom, no line where it leaves the wall)
+   and a touch more milk and grain, as a curved frosted edge scatters more light. Sizes are percentages of the port or cqw (hundredths of its width),
+   so the rim scales with it. /assets/signin.js cuts the wall's glass away under it (its `lip`). */
+.px-port::before {
+  content: "";
+  position: absolute;
+  inset: -3.5%;
+  padding: 3.5%;
+  border-radius: 24.2%;
+  pointer-events: none;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .4 0 0 0 -.09'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+    linear-gradient(170deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.05) 45%, rgba(255, 255, 255, 0.03) 100%);
+  -webkit-backdrop-filter: blur(2cqw) brightness(1.06);
+  backdrop-filter: blur(2cqw) brightness(1.06);
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  box-shadow:
+    inset 0 1cqw 1.6cqw -0.7cqw rgba(255, 255, 255, 0.3),
+    inset 0 -1cqw 1.8cqw -0.7cqw rgba(0, 0, 0, 0.45);
+}
+.light .px-port::before {
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.1' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .4 0 0 0 -.09'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
+    linear-gradient(170deg, rgba(255, 255, 255, 0.6) 0%, rgba(255, 255, 255, 0.2) 45%, rgba(255, 255, 255, 0.1) 100%);
+  -webkit-backdrop-filter: blur(2cqw) brightness(1.02);
+  backdrop-filter: blur(2cqw) brightness(1.02);
+  box-shadow:
+    inset 0 1cqw 1.6cqw -0.7cqw rgba(255, 255, 255, 0.9),
+    inset 0 -1cqw 1.8cqw -0.7cqw rgba(0, 0, 0, 0.14);
+}
+
+/* Motion (Emil Kowalski's design-engineering rules): only the properties that change, a strong
+   ease-out, under 200ms; pressables shrink a touch when pressed; entrances are transitions so a
+   burst of toasts retargets instead of restarting; exits are instant. */
+:root { --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1); }
+.px-tx, .px-press {
+  transition-property: background-color, color, border-color, opacity, filter, transform;
+  transition-duration: 150ms;
+  transition-timing-function: var(--ease-out-strong);
+}
+.px-press:active:not(:disabled) { transform: scale(0.97); }
+.px-scrim { transition: opacity 200ms ease-out; @starting-style { opacity: 0; } }
+.px-modal {
+  transition: opacity 200ms var(--ease-out-strong), transform 200ms var(--ease-out-strong);
+  @starting-style { opacity: 0; transform: scale(0.96); }
+}
+.px-toast {
+  transition: opacity 250ms var(--ease-out-strong), transform 250ms var(--ease-out-strong);
+  @starting-style { opacity: 0; transform: translateY(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .px-press:active:not(:disabled) { transform: none; }
+  .px-modal, .px-toast { transition-property: opacity; @starting-style { transform: none; } }
+}
+
+/* ── Design system ─────────────────────────────────────────────────────────────
+   Tokens and the shared pieces every screen builds from. Components in
+   src/ui/components.rs use these classes; utilities can still override them. */
+@theme {
+  /* type scale */
+  --text-caption: 12px;   /* labels, pills, table headers */
+  --text-detail: 12px;    /* secondary values */
+  /* radii: controls (buttons, chips, cards inside panels), panels, pills */
+  --radius-control: 0.5rem;
+  --radius-panel: 0.75rem;
+  /* elevation: raised (toasts, popovers), overlay (modals) */
+  /* smooth layered shadows (shadow.floriankiem.com): stacked layers, each half the last */
+  --shadow-px-raised: 0 0 0 1px var(--px-edge), 0 17.5px 23.4px rgb(0 0 0 / var(--px-sh4)), 0 9.4px 12.5px rgb(0 0 0 / var(--px-sh3)), 0 5.25px 7px rgb(0 0 0 / var(--px-sh2)), 0 2.8px 3.7px -2px rgb(0 0 0 / var(--px-sh1)), 0 1.2px 1.5px rgb(0 0 0 / var(--px-sh1));
+  --shadow-px-overlay: 0 0 0 1px var(--px-edge), 0 25px 50px rgb(0 0 0 / var(--px-sh5)), 0 12px 24px rgb(0 0 0 / var(--px-sh4)), 0 6px 12px rgb(0 0 0 / var(--px-sh3)), 0 3px 6px rgb(0 0 0 / var(--px-sh2)), 0 1.5px 3px rgb(0 0 0 / var(--px-sh2));
+  /* table and list row padding */
+  --spacing-row-y: 0.5rem;
+  --spacing-row-x: 0.875rem;
+}
+
+@layer components {
+  /* Section and card titles: plain words in the body face. No capitals, no tracking. */
+  .px-label { font-size: var(--text-caption); font-weight: 550; color: var(--px-ink-2); }
+  .px-label-lg { font-size: 13px; font-weight: 600; color: var(--px-ink); }
+
+  .px-panel { background: var(--px-surface); border: 0; box-shadow: 0 0 0 1px var(--px-edge), var(--px-shadow-card); border-radius: var(--radius-panel); }
+
+  .px-table { width: 100%; text-align: left; border-collapse: collapse; @apply text-xs; }
+  .px-thead { background: var(--px-elevated); border-bottom: 1px solid var(--px-border); font-size: var(--text-caption); text-transform: uppercase; letter-spacing: 0.05em; color: var(--px-muted); }
+  .px-th { padding: var(--spacing-row-y) var(--spacing-row-x); font-weight: 600; }
+  .px-td { padding: calc(var(--spacing-row-y) + 0.125rem) var(--spacing-row-x); }
+
+  /* A panel's title row (title on the left, a count or action on the right) and an inset box inside a panel. */
+  .px-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--px-border); }
+  .px-well { background: var(--px-canvas); border: 1px solid var(--px-border); border-radius: var(--radius-control); padding: 10px 12px; }
+  /* a panel that is set apart (a direct grant): a dashed amber edge in place of the ring */
+  .px-panel-dashed { box-shadow: var(--px-shadow-card); outline: 1px dashed var(--px-amber); outline-offset: -1px; }
+
+  /* Badges come in three kinds, and only one of them has colour:
+     - Status: how something is doing. A dot and a word: ok (green), wait (amber), err (crimson), off (grey),
+       info (blue), and trace (crimson) for what is being traced.
+     - Tag: what something is (GUI, everyone, direct, WG, network). Always grey.
+     - Value: a name, host or address, in a mono chip.
+     Status and Tag are the same pill, each with a 1px border (clear on the tinted ones) so they are the same height.
+     .px-sm makes any of them small, for tab titles and pane headers. */
+  .px-status, .px-tag { display: inline-flex; align-items: center; gap: 0.3125rem; font-size: var(--text-caption); font-weight: 500; line-height: 1.35; padding: 0.125rem 0.5rem; border-radius: 9999px; border: 1px solid transparent; white-space: nowrap; }
+  .px-tag { background: var(--px-elevated); border-color: var(--px-border); color: var(--px-ink-2); }
+  .px-status::before { content: ""; flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .px-status-ok { background: var(--px-wg-soft); color: var(--px-wg); }
+  .px-status-wait { background: var(--px-amber-soft); color: var(--px-amber); }
+  .px-status-err, .px-status-trace { background: var(--px-crimson-soft); border-color: var(--px-crimson-ring); color: var(--px-crimson); }
+  .px-status-off { background: var(--px-elevated); border-color: var(--px-border); color: var(--px-ink-2); }
+  .px-status-off::before { background: var(--px-muted); }
+  .px-status-info { background: var(--px-ts-soft); color: var(--px-ts); }
+
+  /* (a block, not a flex box, so a long value wraps anywhere instead of running out of its panel, and a chip that
+     has to stay on one line can still end in an ellipsis) */
+  .px-value { @apply text-xs; display: inline-block; max-width: 100%; vertical-align: middle; overflow-wrap: anywhere; box-shadow: inset 0 0 0 1px var(--px-edge-inset); font-family: var(--font-mono); font-variant-numeric: tabular-nums; padding: 0.25rem 0.625rem; border-radius: var(--radius-control); background: var(--px-canvas); color: var(--px-ink); }
+  .px-tag.px-sm, .px-status.px-sm { height: 18px; padding: 0 0.375rem; font-size: 11px; }
+  .px-value.px-sm { padding: 1px 0.375rem; font-size: 11px; line-height: 16px; border-radius: 0.3125rem; }
+  /* A value cut in the middle, where its space is fixed (a topology card): the start gives way, the end stays. */
+  .px-mid { display: flex; min-width: 0; white-space: nowrap; }
+  .px-mid > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .px-mid > :last-child { flex: none; }
+
+  .px-node { position: relative; width: 100%; height: 62px; text-align: left; border-radius: var(--radius-control); border-width: 1px; padding: 0.5rem 0.75rem; display: flex; flex-direction: column; justify-content: center; cursor: pointer;
+    transition-property: background-color, border-color, opacity; transition-duration: 150ms; transition-timing-function: var(--ease-out-strong); }
+
+  .px-link { color: var(--px-crimson); cursor: pointer; }
+  .px-link-quiet { @apply text-xs; font-weight: 500; color: var(--px-ink-2); cursor: pointer; transition: color 150ms ease; }
+  .px-icon-btn { display: inline-flex; align-items: center; justify-content: center; padding: 0.25rem; border-radius: 0.375rem; color: var(--px-muted); cursor: pointer;
+    transition: color 150ms ease, background-color 150ms ease, transform 160ms var(--ease-out-strong); }
+  .px-icon-btn:active { transform: scale(0.97); }
+  @media (hover: hover) and (pointer: fine) {
+    .px-link:hover { text-decoration: underline; }
+    .px-link-quiet:hover, .px-icon-btn:hover { color: var(--px-ink); }
+    .px-icon-btn:hover { background: var(--px-hover); }
+  }
+  @supports (corner-shape: superellipse(1.4)) {
+    .px-panel, .px-value, .px-node, .px-modal { corner-shape: superellipse(1.4); }
+  }
+}
+
+/* Shadow strength per theme: dark surfaces need far stronger shadows to read at all. */
+/* sm card shadow: tight, close to the surface */
+:root { --px-sh1: .02; --px-sh2: .04; --px-sh3: .06; --px-sh4: .08; --px-sh5: .1;
+  --px-shadow-card: inset 0 1px 0 rgb(255 255 255 / .03), 0 1px 2px rgb(0 0 0 / .28); }
+.light { --px-sh1: .01; --px-sh2: .02; --px-sh3: .03; --px-sh4: .04; --px-sh5: .05;
+  --px-shadow-card: 0 1px 2px rgb(0 0 0 / .05); }
+
+/* Pop-ups grow from what opened them. Set --px-origin from the trigger's side
+   (e.g. "top left" under a button); modals stay centred. Toasts rise from their corner. */
+.px-popover { transform-origin: var(--px-origin, top center); }
+.px-toast { transform-origin: bottom right; }
+
+/* No layout shift: reserve the scrollbar's space so pages don't jump when content grows. */
+main { scrollbar-gutter: stable; }
+/* Page content: centred, capped at 1200px */
+.px-page { max-width: 1200px; margin-inline: auto; width: 100%; }
+
+/* Large type sits tighter (Emil's UI cheatsheet): headings and big figures at -0.02em. */
+@layer base { h1, h2, h3 { letter-spacing: -0.02em; } }
+@layer components { .px-figure { letter-spacing: -0.02em; } }
+
+/* The current page in the sidebar: a plain square behind its (solid tint) icon. */
+.px-rail-active { background: var(--px-hover); }
+.light .px-rail-active { background: rgb(0 0 0 / .07); }
+
+/* Tooltip for the sidebar's icon buttons: a small rounded label to the right of the button, in place
+   of the browser's own (title) tooltip. The text comes from data-tip. One shared box, placed by the
+   script in pages.rs with fixed positioning, because the sidebar scrolls and would clip a label drawn
+   inside it. It waits a moment before showing, so sweeping down the rail doesn't flash every label. */
+.px-tipbox {
+  position: fixed; left: 0; top: 0; z-index: 60; max-width: 440px;
+  padding: 6px 10px; border-radius: 9px; pointer-events: none;
+  font-family: var(--font-sans, inherit); font-size: 13px; font-weight: 550; line-height: 1.3; letter-spacing: 0;
+  color: var(--px-ink); background: var(--px-elevated);
+  box-shadow: 0 0 0 1px var(--px-edge), 0 6px 16px rgb(0 0 0 / .28), 0 2px 4px rgb(0 0 0 / .18);
+  opacity: 0; transform: translate(-4px, -50%);
+  transition: opacity 120ms ease, transform 160ms var(--ease-out-strong);
+}
+.px-tipbox.on { opacity: 1; transform: translate(0, -50%); transition-delay: 350ms; }
+@media (prefers-reduced-motion: reduce) { .px-tipbox, .px-tipbox.on { transition: opacity 120ms ease; transform: translate(0, -50%); } }
+
+/* Settings: a large modal (Discord style) with its sections down the left. */
+@layer components {
+  .px-settings { position: relative; display: flex; width: min(1040px, 100%); height: min(720px, 100%); background: var(--px-canvas);
+    border-radius: 16px; overflow: hidden; box-shadow: var(--shadow-px-overlay); }
+  .px-settings-nav { flex: 0 0 236px; padding: 22px 12px; overflow-y: auto; background: var(--px-rail); border-right: 1px solid var(--px-border); display: flex; flex-direction: column; user-select: none; -webkit-user-select: none; }
+  .px-settings-link { display: block; width: 100%; text-align: left; font-size: 13px; color: var(--px-ink-2); padding: 7px 10px; border-radius: 8px; margin-bottom: 2px; cursor: pointer;
+    transition: background-color 150ms ease, color 150ms ease; }
+  .px-settings-link-on { background: var(--px-hover); color: var(--px-ink); }
+  .light .px-settings-link-on { background: rgb(0 0 0 / .07); }
+  .px-settings-body { position: relative; flex: 1; overflow-y: auto; }
+  .px-settings-page { padding: 26px 36px 40px; }
+  .px-seg { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--px-canvas); box-shadow: inset 0 0 0 1px var(--px-edge); }
+  .px-seg > button { font-size: 13px; padding: 5px 12px; border-radius: 7px; color: var(--px-ink-2); cursor: pointer; transition: background-color 150ms ease, color 150ms ease; }
+  .px-seg > .px-seg-on { background: var(--px-elevated); color: var(--px-ink); box-shadow: 0 0 0 1px var(--px-border), 0 1px 2px rgb(0 0 0 / .15); }
+  @media (hover: hover) and (pointer: fine) {
+    .px-settings-link:not(.px-settings-link-on):hover, .px-seg > button:not(.px-seg-on):hover { color: var(--px-ink); }
+  }
+}
+
+/* Edges: a faint hairline instead of the border colour, so cards and the modal read by their
+   surface and shadow rather than an outline. Dividers inside cards stay as they are. */
+:root { --px-edge: rgb(255 255 255 / .055); --px-edge-inset: rgb(255 255 255 / .04); }
+.light { --px-edge: rgb(0 0 0 / .07); --px-edge-inset: rgb(0 0 0 / .05); }
+.px-settings-nav { border-right-color: var(--px-edge); }
+
+/* Secondary tactile button (Cancel, Sign out, Change password in Settings): the primary
+   button's grain, top highlight and bottom shade on the raised surface, same corners. */
+:root { --px-btn2: #202125; --px-btn2-hi: rgb(255 255 255 / .09); --px-btn2-lo: rgb(0 0 0 / .45); }
+.light { --px-btn2: #ffffff; --px-btn2-hi: rgb(255 255 255 / 1); --px-btn2-lo: rgb(0 0 0 / .1); }
+.px-settings-btn {
+  position: relative; isolation: isolate; overflow: hidden;
+  font-size: 13px; font-weight: 550; height: 34px; padding: 0 14px; display: inline-flex; align-items: center;
+  border-radius: 12px; background: var(--px-btn2); color: var(--px-ink); cursor: pointer;
+  box-shadow: inset 0 1px .5px var(--px-btn2-hi), inset 0 -.5px 0 var(--px-btn2-lo), 0 0 0 1px var(--px-edge), 0 1px 2px rgb(0 0 0 / .2);
+  transition: filter 150ms ease, transform 160ms var(--ease-out-strong);
+}
+.px-settings-btn::before, .px-switch::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 1.6 -.3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 160px 160px; opacity: var(--px-btn-grain);
+}
+.px-settings-btn:active { transform: scale(0.97); box-shadow: inset 0 1px .5px var(--px-btn2-lo), inset 0 -1px .5px var(--px-btn2-hi), 0 0 0 1px var(--px-edge); }
+@media (hover: hover) and (pointer: fine) { .px-settings-btn:hover { filter: brightness(1.08); } .light .px-settings-btn:hover { filter: brightness(.98); } }
+/* Compact primary to sit beside it: same height and corners. */
+.px-btn.px-btn-sm { height: 34px; padding: 0 14px; border-radius: 12px; font-size: 13px; }
+@supports (corner-shape: superellipse(1.4)) { .px-settings-btn, .px-btn.px-btn-sm, .px-switch { corner-shape: superellipse(1.4); } }
+
+/* Switch, in the buttons' material: a recessed grainy track; on, it fills with the primary
+   button's colour and the knob is a small raised tactile bead. */
+.px-switch { position: relative; isolation: isolate; overflow: hidden; flex-shrink: 0; width: 38px; height: 22px; border-radius: 999px; cursor: pointer;
+  background: var(--px-canvas); box-shadow: inset 0 1px 2px rgb(0 0 0 / .45), inset 0 0 0 1px var(--px-edge);
+  transition: background-color 180ms var(--ease-out-strong); }
+.light .px-switch { box-shadow: inset 0 1px 2px rgb(0 0 0 / .12), inset 0 0 0 1px var(--px-edge); background: #e4e4e7; }
+.px-switch[aria-checked="true"] { background: var(--px-btn); box-shadow: inset 0 1px .5px var(--px-btn-hi), inset 0 -1px .5px var(--px-btn-lo); }
+.px-switch-knob { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--px-btn2); box-shadow: inset 0 1px .5px var(--px-btn2-hi), inset 0 -1px .5px var(--px-btn2-lo), 0 1px 2px rgb(0 0 0 / .35);
+  transition: transform 180ms var(--ease-out-strong); }
+.px-switch[aria-checked="true"] .px-switch-knob { transform: translateX(16px); background: var(--px-btn-ink); box-shadow: 0 1px 2px rgb(0 0 0 / .35), inset 0 1px .5px rgb(255 255 255 / .2); }
+.light .px-switch[aria-checked="true"] .px-switch-knob { background: #fff; }
+.px-switch:disabled { opacity: .5; cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) { .px-switch, .px-switch-knob { transition: none; } }
+
+/* Sign-in error: tinted text with an icon on a faint wash, edged by a thin soft ring. */
+.px-alert { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border-radius: 12px; font-size: 13px; line-height: 1.35;
+  background: color-mix(in srgb, var(--px-crimson) 9%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--px-crimson) 28%, transparent);
+  color: color-mix(in srgb, var(--px-crimson) 62%, var(--px-ink)); }
+.px-alert svg { width: 14px; height: 14px; }
+/* As a bar across the top of a page: no wider than a line of text reads comfortably, with a close button. */
+.px-alert-bar { max-width: 560px; align-items: center; }
+.px-alert-x { flex-shrink: 0; display: grid; place-items: center; width: 24px; height: 24px; margin: -4px -6px -4px 4px; border-radius: 8px; color: inherit; opacity: .7; cursor: pointer; transition: opacity 150ms ease, background-color 150ms ease; }
+.px-alert-x svg { width: 12px; height: 12px; }
+@media (hover: hover) and (pointer: fine) { .px-alert-x:hover { opacity: 1; background: color-mix(in srgb, var(--px-crimson) 14%, transparent); } }
+
+/* Device icons (src/ui/device_icons.rs): small beside a peer's name, and the picker in the inspector. */
+/* the drawing fills this box and keeps its own proportions inside it, so a tall one (a phone) can't spill out */
+.px-device { display: inline-block; flex-shrink: 0; width: 26px; height: 22px; --px-fig-plate: transparent; }
+.px-device svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.px-device path, .px-device-art path { vector-effect: non-scaling-stroke; stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
+.px-device-btn { flex-shrink: 0; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; cursor: pointer; background: var(--px-canvas); box-shadow: inset 0 0 0 1px var(--px-edge); transition: background-color 150ms ease; }
+.px-device-btn .px-device { width: 28px; height: 26px; }
+.px-device-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.px-device-opt { display: grid; justify-items: center; gap: 6px; padding: 10px 4px 8px; border-radius: 10px; font-size: 12px; color: var(--px-ink-2); cursor: pointer; background: var(--px-canvas); box-shadow: inset 0 0 0 1px var(--px-edge); transition: background-color 150ms ease, color 150ms ease; }
+.px-device-opt-on { color: var(--px-ink); box-shadow: inset 0 0 0 1px var(--px-crimson); }
+.px-device-art { display: grid; place-items: center; height: 34px; }
+.px-device-art svg { display: block; height: 100%; width: auto; overflow: visible; }
+@media (hover: hover) and (pointer: fine) { .px-device-btn:hover, .px-device-opt:hover { background: var(--px-hover); color: var(--px-ink); } }
+
+/* Empty states: a line drawing from the product page's figures (src/ui/figures.rs), what is missing, and what
+   to do about it. The drawings take their colours from the theme; a dashed route drifts along, unless
+   motion is reduced. */
+:root { --px-fig-edge: #8d8f97; --px-fig-detail: #55575e; }
+.light { --px-fig-edge: #74777f; --px-fig-detail: #b9bbc2; }
+.px-empty { display: grid; justify-items: center; gap: 6px; padding: 28px 20px 30px; text-align: center; }
+.px-empty .px-fig { margin-bottom: 10px; }
+.px-fig { width: 150px; max-width: 100%; }
+.px-fig-wide { width: 260px; }
+.px-fig svg { display: block; width: 100%; height: auto; overflow: visible; }
+.px-fig path { vector-effect: non-scaling-stroke; stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
+.px-fig-plate { fill: var(--px-fig-plate, var(--px-surface)); stroke: none; }
+.px-fig-edge { fill: none; stroke: var(--px-fig-edge); }
+.px-fig-detail { fill: none; stroke: var(--px-fig-detail); }
+.px-fig-dash { stroke-dasharray: 2 4; animation: px-fig-march 1.4s linear infinite; }
+@keyframes px-fig-march { to { stroke-dashoffset: -12; } }
+@media (prefers-reduced-motion: reduce) { .px-fig-dash { animation: none; } }
+
+/* A command that copies itself: looks like inline code with a small copy mark. */
+.px-cmd { display: inline-flex; align-items: center; gap: 5px; padding: 1px 6px; margin: 0 1px; border-radius: 6px; cursor: pointer;
+  color: var(--px-ink); background: color-mix(in srgb, var(--px-ink) 7%, transparent);
+  transition: background-color 150ms ease, transform 160ms var(--ease-out-strong); vertical-align: baseline; }
+.px-cmd-icon { display: inline-flex; opacity: .6; }
+.px-cmd-icon svg { width: 11px; height: 11px; }
+.px-cmd:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) { .px-cmd:hover { background: color-mix(in srgb, var(--px-ink) 12%, transparent); } .px-cmd:hover .px-cmd-icon { opacity: 1; } }
+
+/* Overview: a one-line status, count cards that open their pages, and two lists of icon rows. */
+.px-ov-glyph { flex-shrink: 0; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--px-elevated); color: var(--px-ink-2); }
+.px-ov-glyph svg { width: 18px; height: 18px; }
+.px-ov-glyph-plain { width: 18px; background: none; color: var(--px-muted); }
+.px-ov-glyph-ok { background: var(--px-wg-soft); color: var(--px-wg); }
+.px-ov-glyph-warn { background: var(--px-amber-soft); color: var(--px-amber); }
+.px-ov-hero { position: relative; overflow: hidden; display: flex; align-items: center; gap: 14px; min-height: 168px; padding: 18px 22px 18px 24px; transition: background-color 300ms ease; }
+/* Not green: the whole card takes a faint tint of the state's colour (the page's doing, apart from Bead's light). */
+.px-ov-hero.px-node-ok, .px-ov-hero.px-node-warn, .px-ov-hero.px-node-err { background: color-mix(in srgb, var(--tone) 7%, var(--px-surface)); }
+.px-ov-facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; font-size: 12px; color: var(--px-muted); }
+/* The banner sizes Bead and keeps its words clear of him by its OWN width (it can be a narrow split pane on a
+   wide screen), not the window's. */
+.px-ov-hero { container-type: inline-size; }
+.px-ov-text { max-width: calc(100% - 215px); }
+@container (max-width: 560px) { .px-ov-text { max-width: calc(100% - 146px); } }
+@container (max-width: 330px) { .px-ov-text { max-width: calc(100% - 106px); } }
+.px-ov-card { display: flex; align-items: flex-start; gap: 12px; padding: 16px 18px; width: 100%; }
+.px-ov-card-link { cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .px-ov-card-link:hover { background: var(--px-elevated); } .px-ov-card-link:hover .px-ov-glyph-plain { color: var(--px-ink); } }
+
+.px-ov-row { display: flex; align-items: center; gap: 14px; padding: 11px 16px; }
+.px-ov-row:last-child { padding-bottom: 16px; }
+/* A listener's state sits in a column of its own, the same place on every row; its address ends the row. */
+.px-ov-status { flex: 0 0 96px; }
+.px-ov-addr { flex: 0 1 auto; min-width: 0; text-align: right; overflow-wrap: anywhere; }
+.px-ov-row > div.flex-1 { min-width: 88px; }
+.px-ov-list { container-type: inline-size; }
+@container (max-width: 440px) {
+  .px-ov-list .px-ov-row { flex-wrap: wrap; row-gap: 2px; }
+  .px-ov-list .px-ov-status { order: 2; flex: 0 0 auto; }
+  .px-ov-list .px-ov-addr { order: 3; flex: 1 0 100%; text-align: left; padding-left: 46px; }
+}
+/* (on a phone there is no room for a middle column: the state ends the row, and the name keeps a minimum) */
+@media (max-width: 639px) { .px-ov-status { order: 2; flex: 0 0 auto; } .px-ov-addr { flex: 0 1 auto; } .px-ov-row > div.flex-1 { min-width: 86px; } }
+.px-ov-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--px-wg); }
+.px-ov-dot-wait { background: var(--px-amber); }
+.px-ov-dot-off { background: var(--px-muted); }
+
+/* An empty state's way out: a button, or a command to copy. Collapses when there is none. */
+.px-empty-action { display: grid; justify-items: center; gap: 10px; margin-top: 10px; }
+.px-empty-action:empty { display: none; }
+.px-empty-action .px-cmd { padding: 5px 10px; border-radius: 8px; font-size: 12px; color: var(--px-ink); background: var(--px-canvas); box-shadow: inset 0 0 0 1px var(--px-edge); }
+.px-empty-btn { padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 500; color: var(--px-ink); background: var(--px-elevated); box-shadow: inset 0 0 0 1px var(--px-border); cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .px-empty-btn:hover { background: var(--px-hover); } }
+/* A button that goes somewhere: label, then the arrow, which nudges on hover. */
+.px-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.px-arrow { flex-shrink: 0; transition: transform 150ms var(--ease-out-strong); }
+@media (hover: hover) and (pointer: fine) { .px-go:hover .px-arrow { transform: translateX(2px); } }
+@media (prefers-reduced-motion: reduce) { .px-arrow { transition: none; } .px-go:hover .px-arrow { transform: none; } }
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pb-mobile-content {
+  padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+.bottom-toast-mobile {
+  bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+}
+
+@keyframes px-drawer-in {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+.px-drawer-in { animation: px-drawer-in 220ms var(--ease-out-strong) both; }
+@media (prefers-reduced-motion: reduce) { .px-drawer-in { animation: none; } }
+
+/* Theme-switched brand lockups (zero-FOWT via synchronous theme.js). */
+.px-brand-dark {
+  display: block;
+}
+
+.px-brand-light {
+  display: none;
+}
+
+.light .px-brand-dark {
+  display: none;
+}
+
+.light .px-brand-light {
+  display: block;
+}
+
+/* The sidebar: it widens to uncover its labels (they are always there, clipped), and each button widens with it. */
+.px-rail { transition: width 260ms var(--ease-out-strong); }
+/* Mid-drag the sidebar (and the top bar's corner above it) is as wide as the pointer says, with no easing. */
+.px-rail.px-rail-drag { width: var(--px-rail-w) !important; transition: none; }
+.px-rail-drag .px-rail-btn { transition: none; }
+.px-rail-btn { transition: width 220ms var(--ease-out-strong); }
+@media (prefers-reduced-motion: reduce) { .px-rail, .px-rail-btn { transition: none; } }
+
+/* Workspace tabs: plain labels in a row. Only the current tab has a shape behind it (a floating rounded
+   rectangle); the others are just text. Every tab is the same width (a long name is cut short), and its close button
+   shows on hover. */
+.px-tab-base { display: flex; align-items: center; gap: 6px; flex-shrink: 0; width: 11.5rem; height: 28px; padding: 0 8px 0 10px; border-radius: 8px; font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color 150ms ease, color 150ms ease; }
+.px-tab { color: var(--px-muted); }
+.px-tab-on { color: var(--px-ink); background: var(--px-hover); }
+.px-tab-idle { color: var(--px-ink-2); }
+.light .px-tab-on { background: rgb(0 0 0 / .07); }
+@media (hover: hover) and (pointer: fine) { .px-tab:not(.px-tab-on):hover { color: var(--px-ink); } }
+
+/* Scrollbars: thin and dark, so a pane that scrolls sideways (a split topology) does not show the system's white bar. */
+* { scrollbar-width: thin; scrollbar-color: var(--px-border-strong) transparent; }
+
+/* Toasts: the alert row, floating. A tinted wash in the message's tone over an opaque surface (it sits on
+   top of the page), the icon and text in that tone, and the same close button as the alert bar. */
+.px-toast-row { --tone: var(--px-wg); display: flex; align-items: flex-start; gap: 9px; padding: 11px 10px 11px 13px; border-radius: 12px; font-size: 13px; line-height: 1.35;
+  background: color-mix(in srgb, var(--tone) 13%, var(--px-elevated));
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--tone) 34%, transparent), 0 8px 24px rgb(0 0 0 / .32), 0 2px 6px rgb(0 0 0 / .2);
+  color: color-mix(in srgb, var(--tone) 58%, var(--px-ink)); }
+.px-toast-row svg { width: 14px; height: 14px; }
+.px-toast-row .px-alert-x { margin: -2px 0 -2px 2px; }
+.px-toast-row .px-alert-x svg { width: 12px; height: 12px; }
+.px-toast-ok { --tone: var(--px-wg); }
+.px-toast-err { --tone: var(--px-crimson); }
+.px-toast-warn { --tone: var(--px-amber); }
+.px-toast-info { --tone: var(--px-ts); }
+
+/* Zoom: the two sides of a split trade space smoothly (their flex-grow is set in SplitNodeView). */
+.px-split-anim { transition: flex-grow 300ms var(--ease-out-strong); }
+@media (prefers-reduced-motion: reduce) { .px-split-anim { transition: none; } }
+
+/* Dragging a divider to the edge: the side about to close is covered, with a mark in the middle. */
+.px-split-close { position: absolute; inset: 0; z-index: 20; display: grid; place-content: center; justify-items: center; gap: 8px; overflow: hidden;
+  color: color-mix(in srgb, var(--px-crimson) 70%, var(--px-ink)); background: color-mix(in srgb, var(--px-crimson) 16%, var(--px-canvas));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--px-crimson) 45%, transparent); animation: px-split-close-in 140ms ease-out; }
+.px-split-close-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: color-mix(in srgb, var(--px-crimson) 22%, transparent); }
+.px-split-close-mark svg { width: 15px; height: 15px; }
+.px-split-close-text { font-size: 12px; font-weight: 550; white-space: nowrap; }
+@keyframes px-split-close-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .px-split-close { animation: none; } }
+
+/* The content area's top and left edge: a faint line, not a hard one. */
+.px-work-edge { border-color: color-mix(in srgb, var(--px-border) 55%, transparent); }
+
+/* Bead as the gateway's status light: he takes the status colour, and the status dot sits at his top-right. */
+.px-bead-ok { color: color-mix(in srgb, var(--px-wg) 72%, var(--px-rail)); }
+.px-bead-warn { color: color-mix(in srgb, var(--px-amber) 72%, var(--px-rail)); }
+.px-bead-err { color: color-mix(in srgb, var(--px-crimson) 72%, var(--px-rail)); }
+.px-bead-dot { position: absolute; top: 1px; right: 0; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 2px var(--px-rail); pointer-events: none; }
+
+/* The sidebar's edge: a thin strip to drag. Left closes the sidebar, right opens it. */
+.px-rail-grip { position: relative; z-index: 15; flex: 0 0 6px; margin: 0 -3px; cursor: col-resize; }
+@media (hover: hover) and (pointer: fine) { .px-rail-grip:hover { background: color-mix(in srgb, var(--px-ink) 10%, transparent); } }
+
+/* Bead in the gateway card: a 274px plate whose middle (his middle) sits low in the card, so he rises from its
+   bottom edge. The orb is the status light; its glow is the page's, its light on his chrome is the shader's. */
+/* (on a phone he is smaller and keeps to the right, clear of the words) */
+.px-ov-bead { position: absolute; right: -4px; bottom: -92px; width: 274px; height: 274px; pointer-events: none; transform-origin: 100% 50%; }
+@container (max-width: 560px) { .px-ov-bead { right: -20px; transform: scale(.72); } }
+@container (max-width: 330px) { .px-ov-bead { right: -20px; transform: scale(.55); } }
+/* (no glow on the card behind him: light on the back wall put the orb behind him) */
+.px-ov-bead-flat { position: absolute; left: 52px; top: 52px; color: color-mix(in srgb, var(--tone) 72%, var(--px-surface)); }
+.px-ov-bead[data-live] .px-ov-bead-flat { display: none; }
+/* The orb is a light, not a lit ball: white-hot in the middle, its colour at the edge, and bloom round it. Its
+   colour (--orb) is the same bright one in both themes, so it glows on the white card too. */
+.px-ov-orb { position: absolute; z-index: 2; left: 199px; top: 77px; width: 22px; height: 22px; border-radius: 50%; will-change: transform; background: radial-gradient(circle, #fff 0%, color-mix(in srgb, var(--orb) 30%, white) 26%, var(--orb) 62%, color-mix(in srgb, var(--orb) 70%, transparent) 100%); box-shadow: 0 0 3px 1px color-mix(in srgb, var(--orb) 55%, white), 0 0 10px 3px var(--orb), 0 0 26px 7px color-mix(in srgb, var(--orb) 45%, transparent); }
+.px-node-ok { --tone: var(--px-wg); --orb: #35f58a; }
+.px-node-warn { --tone: var(--px-amber); --orb: #ffae2b; }
+/* connecting for the first time: the orb is amber, but nothing is wrong, so the card is not tinted */
+.px-node-wait { --tone: var(--px-amber); --orb: #ffae2b; }
+.px-node-err { --tone: var(--px-crimson); --orb: #ff4655; }
+
+/* The page's name as a heading at the top of the page, when there are no tabs to carry it. */
+.px-page-title { display: flex; align-items: center; gap: 10px; font-family: var(--font-display); font-size: 20px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.2; color: var(--px-ink); margin: 2px 0 18px; }
+.px-page-title-icon { display: inline-flex; color: var(--px-ink-2); }
+
+/* The tab strip scrolls sideways when there are many tabs; no scrollbar (it would cost the strip its height). */
+.px-tabs-scroll { scrollbar-width: none; }
+.px-tabs-scroll::-webkit-scrollbar { display: none; }
+
+/* A pane's scrolling area keeps the scrollbar's strip on both sides, so the page has the same margin left and
+   right whether or not it scrolls (the strip on the right alone made the right margin wider). */
+.px-pane-scroll { scrollbar-gutter: stable both-edges; padding-inline: 12px; }
+
+/* The right-hand panel arrives the way a split does: on wide screens the page makes room as it widens (the card
+   inside keeps its full width, so nothing reflows); as a sheet on narrower ones it rises from the bottom. */
+@media (min-width: 1024px) {
+  .px-insp { overflow: hidden; animation: px-insp-in 300ms var(--ease-out-strong) both; }
+  .px-insp-card { min-width: calc(20rem - 6px); }
+}
+@media (max-width: 1023px) { .px-insp-card { animation: px-sheet-in 280ms var(--ease-out-strong) both; } }
+@keyframes px-insp-in { from { width: 0; opacity: 0; } to { width: 20rem; opacity: 1; } }
+@keyframes px-sheet-in { from { transform: translateY(100%); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .px-insp, .px-insp-card { animation: none; } }
+
+/* Settings as a modal: dimmed page behind, the box in the middle; on a phone it fills the screen and its
+   sections become one scrolling row across the top. */
+.px-settings-overlay { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 28px; background: var(--px-scrim); animation: px-fade-in 160ms ease both; }
+.px-settings-wrap { display: grid; place-items: center; width: 100%; height: 100%; min-height: 0; pointer-events: none; }
+.px-settings-wrap > .px-settings { pointer-events: auto; animation: px-pop-in 220ms var(--ease-out-strong) both; }
+.px-settings-group { display: flex; flex-direction: column; margin-bottom: 14px; }
+.px-settings-group:last-child { margin-top: auto; margin-bottom: 0; }
+.px-settings-nav { gap: 0; }
+.px-settings-group-label { font-size: 12px; font-weight: 550; color: var(--px-muted); padding: 0 10px 6px; }
+.px-settings-title { font-family: var(--font-display); font-size: 20px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.2; color: var(--px-ink); margin: 0 0 20px; }
+.px-settings-x { position: absolute; top: 14px; right: 14px; z-index: 2; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; color: var(--px-muted); cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .px-settings-x:hover { background: var(--px-hover); color: var(--px-ink); } }
+@keyframes px-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes px-pop-in { from { opacity: 0; transform: translateY(6px) scale(.985); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .px-settings-overlay, .px-settings-wrap > .px-settings { animation: none; } }
+@media (max-width: 767px) {
+  .px-settings-overlay { padding: 0; }
+  .px-settings-overlay .px-settings { flex-direction: column; width: 100%; height: 100%; border-radius: 0; }
+  /* two screens: the list of sections, then the picked one (data-detail on the modal says which) */
+  .px-settings-overlay .px-settings-nav { flex: 1 1 auto; width: 100%; padding: 14px 14px 28px; padding-top: calc(14px + env(safe-area-inset-top)); border-right: 0; background: var(--px-canvas); }
+  /* both screens fill the modal, one over the other. The section comes in from the right over the list, which
+     eases a little left under it; Back sends it out again. The screen that is away stays drawn until the
+     move ends, then stops being reachable. */
+  .px-settings-overlay .px-settings { position: relative; overflow: hidden; }
+  .px-settings-overlay .px-settings-nav, .px-settings-overlay .px-settings-body { position: absolute; inset: 0; overflow-y: auto; transition: transform 320ms var(--ease-out-strong), visibility 0s linear 0s; }
+  .px-settings-overlay .px-settings-body { z-index: 1; background: var(--px-canvas); box-shadow: -14px 0 30px -14px rgb(0 0 0 / .5); }
+  .px-settings-overlay .px-settings[data-detail="false"] .px-settings-body { transform: translateX(100%); visibility: hidden; box-shadow: none; transition: transform 320ms var(--ease-out-strong), visibility 0s linear 320ms; }
+  .px-settings-overlay .px-settings[data-detail="true"] .px-settings-nav { transform: translateX(-26%); visibility: hidden; transition: transform 320ms var(--ease-out-strong), visibility 0s linear 320ms; }
+  .px-settings-overlay .px-settings-x { z-index: 3; }
+  .px-settings-overlay .px-settings-phone-title { display: block; }
+  .px-settings-overlay .px-settings-group { margin-bottom: 22px; }
+  .px-settings-overlay .px-settings-group:last-child { margin-top: 0; }
+  .px-settings-overlay .px-settings-group-label { padding: 0 6px 8px; font-size: 13px; }
+  .px-settings-overlay .px-settings-link { display: flex; align-items: center; justify-content: space-between; min-height: 50px; margin: 0 0 1px; padding: 0 12px 0 16px; border-radius: 0; font-size: 15px; color: var(--px-ink); background: var(--px-surface); }
+  .px-settings-overlay .px-settings-link-on { background: var(--px-surface); }
+  .px-settings-overlay .px-settings-link:first-of-type { border-top-left-radius: 14px; border-top-right-radius: 14px; }
+  .px-settings-overlay .px-settings-link:last-of-type { border-bottom-left-radius: 14px; border-bottom-right-radius: 14px; margin-bottom: 0; }
+  .px-settings-overlay .px-settings-wide { display: none; }
+  .px-settings-overlay .px-settings-chev { display: inline-flex; color: var(--px-muted); }
+  .px-settings-overlay .px-settings-back { display: inline-flex; }
+  .px-settings-overlay .px-settings-page { padding: 6px 16px 32px; }
+  .px-settings-overlay .px-settings-x { top: calc(10px + env(safe-area-inset-top)); right: 10px; width: 36px; height: 36px; background: var(--px-surface); }
+}
+
+/* Bead among the sidebar's icons: their size and their grey. */
+.px-bead-icon { color: var(--px-muted); }
+@media (hover: hover) and (pointer: fine) { .px-rail-btn:hover .px-bead-icon { color: var(--px-ink); } }
+
+/* A switch that is off still has to be seen: a lighter track than the card it sits on, and a pale knob. */
+.px-switch:not([aria-checked="true"]) { background: color-mix(in srgb, var(--px-ink) 16%, var(--px-surface)); }
+.px-switch:not([aria-checked="true"]) .px-switch-knob { background: color-mix(in srgb, var(--px-ink) 72%, var(--px-surface)); }
+.light .px-switch:not([aria-checked="true"]) { background: #d6d6da; }
+.light .px-switch:not([aria-checked="true"]) .px-switch-knob { background: #fff; }
+
+/* The sidebar is already there, full width, behind the page: nothing in it moves or resizes when it opens. Its
+   rows are always laid out at the open width and the page, a layer on top with a soft edge, slides off them.
+   (Collapsed, the page covers the labels and the far end of the current row's marker.) */
+@media (min-width: 768px) {
+  nav.px-rail { align-items: flex-start; }
+  nav.px-rail > div { width: 14rem; min-width: 14rem; max-width: 14rem; }
+  nav.px-rail .px-rail-btn { width: 100% !important; transition: none; }
+  .px-work-edge { position: relative; z-index: 1; box-shadow: -10px 0 28px -14px rgb(0 0 0 / .55), -1px 0 0 rgb(0 0 0 / .25); }
+  .light .px-work-edge { box-shadow: -10px 0 28px -14px rgb(0 0 0 / .18), -1px 0 0 rgb(0 0 0 / .05); }
+}
+
+/* Opening the sidebar: the page keeps its width and rides right with its edge (its far side goes off screen),
+   then its far side settles back in. Closing is the same in reverse. The page's contents so move as one piece;
+   resizing it in place while its edge moved left them nearly still, which read as the sidebar doing the moving.
+   168px is the difference between the sidebar's two widths. pages.rs adds these classes on a toggle. */
+@media (min-width: 768px) {
+  .px-work-edge.px-slide-open { animation: px-slide-open 520ms var(--ease-out-strong) both; }
+  .px-work-edge.px-slide-shut { animation: px-slide-shut 520ms var(--ease-out-strong) both; }
+}
+@keyframes px-slide-open { 0%, 50% { margin-right: -168px; } 100% { margin-right: 0; } }
+@keyframes px-slide-shut { 0%, 50% { margin-right: 168px; } 100% { margin-right: 0; } }
+@media (prefers-reduced-motion: reduce) { .px-work-edge.px-slide-open, .px-work-edge.px-slide-shut { animation: none; } }
+
+/* Phone menu: the drawer is under the page and still; the page (top bar and content) slides right off it and back.
+   The drawer stays drawn until the page has slid back over it, then stops being reachable. */
+:root { --px-drawer-w: min(16rem, 82vw); }
+@media (max-width: 767px) {
+  .px-drawer-root { overflow-x: clip; }
+  .px-drawer-page { position: relative; z-index: 1; background: var(--px-canvas); transition: transform 280ms var(--ease-out-strong); }
+  header.px-drawer-page { position: sticky; z-index: 20; background: var(--px-surface); }
+  .px-drawer-open > .px-drawer-page { transform: translateX(var(--px-drawer-w)); box-shadow: -12px 0 30px -12px rgb(0 0 0 / .6); }
+  .px-drawer-nav { position: fixed; z-index: 0; top: 0; bottom: 0; left: 0; width: var(--px-drawer-w); visibility: hidden; transition: visibility 0s linear 280ms; }
+  .px-drawer-on .px-drawer-nav { visibility: visible; transition-delay: 0s; }
+  .px-drawer-catch { position: fixed; z-index: 40; top: 0; bottom: 0; right: 0; left: var(--px-drawer-w); }
+}
+@media (prefers-reduced-motion: reduce) { .px-drawer-page { transition: none; } .px-drawer-nav { transition: none; } }
+
+/* Parts of the settings modal that only a phone shows: the list's heading, the row chevrons, the way back. */
+.px-settings-phone-title { display: none; font-family: var(--font-display); font-size: 24px; font-weight: 650; letter-spacing: -0.02em; color: var(--px-ink); padding: 2px 6px 18px; }
+.px-settings-chev { display: none; }
+.px-settings-back { display: none; align-items: center; gap: 6px; height: 44px; margin: calc(8px + env(safe-area-inset-top)) 0 0 8px; padding: 0 10px 0 6px; border-radius: 10px; font-size: 14px; color: var(--px-ink-2); cursor: pointer; }
+/* (the row before a section a phone leaves out is the last one showing in its group, so it takes the rounded end) */
+@media (max-width: 767px) { .px-settings-overlay .px-settings-link:has(+ .px-settings-wide) { border-bottom-left-radius: 14px; border-bottom-right-radius: 14px; } }
+@media (prefers-reduced-motion: reduce) { .px-settings-overlay .px-settings-nav, .px-settings-overlay .px-settings-body { transition: none !important; } }
+
+/* The collapsed sidebar: its rows stay laid out at the open width under the page, so their labels are hidden.
+   Opening brings the letters in left to right; closing takes them away right to left. Dragging the edge shows them
+   as they are, without the stagger. */
+.px-rail-label .px-ch { transition: opacity 140ms ease; transition-delay: calc(40ms + var(--i) * 16ms); }
+nav.px-rail.w-14:not(.px-rail-drag) .px-rail-label .px-ch { opacity: 0; transition-duration: 90ms; transition-delay: calc((var(--n) - 1 - var(--i)) * 11ms); }
+nav.px-rail.px-rail-drag .px-rail-label .px-ch { transition: none; }
+@media (prefers-reduced-motion: reduce) { .px-rail-label .px-ch { transition: none !important; } }
+
+/* Keyboard focus shows on everything that can take it, not only the main buttons. */
+:where(button, a, [role="tab"], [role="menuitem"], [tabindex="0"]):focus-visible { outline: 2px solid var(--px-ink-2); outline-offset: 2px; }
+.px-rail-btn:focus-visible, .px-settings-link:focus-visible { outline-offset: -2px; }
+
+/* Leaving: the settings modal, the peer panel and the small panels fade out instead of vanishing. pages.rs keeps a
+   copy of the element in place for the length of the animation (.px-exit); a close from the keyboard skips it. */
+.px-exit, .px-exit * { pointer-events: none !important; }
+.px-settings-overlay.px-exit { animation: px-fade-out 130ms ease both !important; }
+.px-settings-overlay.px-exit .px-settings { animation: px-pop-out 130ms var(--ease-out-strong) both !important; }
+.px-pop.px-exit, .px-pop-scrim.px-exit, .px-toast-row.px-exit { animation: px-fade-out 110ms ease both !important; }
+.px-insp.px-exit { animation: px-fade-out 160ms ease both !important; }
+.px-insp.px-exit .px-insp-card { animation: px-sheet-out 180ms var(--ease-out-strong) both !important; }
+@media (min-width: 1024px) {
+  .px-insp.px-exit { animation: px-insp-out 200ms var(--ease-out-strong) both !important; }
+  .px-insp.px-exit .px-insp-card { animation: none !important; }
+}
+@keyframes px-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes px-pop-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(4px) scale(.985); } }
+@keyframes px-insp-out { from { width: 20rem; opacity: 1; } to { width: 0; opacity: 0; } }
+@keyframes px-sheet-out { from { transform: none; } to { transform: translateY(100%); } }
+
+/* Phone: tighter listener rows so an address fits beside its status. */
+@media (max-width: 639px) { .px-ov-row { gap: 10px; padding-left: 14px; padding-right: 14px; } .px-ov-row > div.flex-1 { min-width: 72px; } }
+
+/* How far splitting goes: a pane can be split while both halves would still be usable (about 340px wide, 230px
+   tall). Below that its split button is switched off, so the limit follows the window's size, not a count. */
+@media (min-width: 768px) {
+  .px-pane { container: px-pane / size; }
+  @container px-pane (max-width: 680px) { .px-split-h { opacity: .3; pointer-events: none; } }
+  @container px-pane (max-height: 460px) { .px-split-v { opacity: .3; pointer-events: none; } }
+}
+
+/* Dropping a tab on a pane's edge: the pane's content (under its tabs) moves over to make room and the empty half is where the
+   new pane will be (no coloured box over the content). Dropping in the middle only dims the pane. */
+.px-pane-body > .px-pane-row { transition: margin 160ms var(--ease-out-strong); }
+.px-pane-room-l > .px-pane-body > .px-pane-row { margin-left: 50%; } .px-pane-room-r > .px-pane-body > .px-pane-row { margin-right: 50%; }
+.px-pane-body::before, .px-pane-body::after { content: ''; flex: 0 0 0%; transition: flex-basis 160ms var(--ease-out-strong); }
+.px-pane-room-t > .px-pane-body::before, .px-pane-room-b > .px-pane-body::after { flex-basis: 50%; }
+.px-drop-slot { background: var(--px-rail); box-shadow: inset 0 0 0 1px var(--px-border-strong); border-radius: 8px; animation: px-fade-in 160ms ease both; }
+.px-drop-slot-over { background: color-mix(in srgb, var(--px-rail) 72%, transparent); }
+@media (prefers-reduced-motion: reduce) { .px-pane-body > .px-pane-row, .px-pane-body::before, .px-pane-body::after { transition: none; } .px-drop-slot { animation: none; } }
+/* a divider that has keyboard focus shows it */
+[role="separator"]:focus-visible { outline: 2px solid var(--px-ink-2); outline-offset: -1px; }
+
+/* The smallest a pane gets: a divider pushed all the way stops here and the panes past it give way instead. A pane
+   is size-contained (above), so a side's smallest size is the sum of the panes in it. */
+@media (min-width: 768px) {
+  .px-half { min-width: min-content; min-height: min-content; }
+  .px-half > .px-pane { min-width: 160px; min-height: 112px; }
+}
+
+/* A sidebar row's highlight (current page, hover) is its own shape behind the row: open, the row's full width;
+   collapsed, a square round the icon, so it no longer runs on under the page. It resizes with the sidebar. */
+@media (min-width: 768px) {
+  nav.px-rail .px-rail-btn { background: transparent !important; isolation: isolate; }
+  nav.px-rail .px-rail-btn::before { content: ''; position: absolute; inset: 0; width: 100%; border-radius: inherit; z-index: -1; transition: width 260ms var(--ease-out-strong), background-color 120ms ease; }
+  nav.px-rail.w-14:not(.px-rail-drag) .px-rail-btn::before { width: 2.25rem; }
+  nav.px-rail .px-rail-active::before { background: var(--px-hover); }
+  .light nav.px-rail .px-rail-active::before { background: rgb(0 0 0 / .07); }
+  @media (hover: hover) and (pointer: fine) { nav.px-rail .px-rail-btn:hover::before { background: var(--px-hover); } }
+  .px-rail-drag .px-rail-btn::before { transition: none; }
+}
+@media (prefers-reduced-motion: reduce) { nav.px-rail .px-rail-btn::before { transition: none; } }
+
+/* Beside the settings modal's close button: move Settings into a pane (not on a phone, which has no panes). */
+.px-settings-dock { right: 50px; }
+@media (max-width: 767px) { .px-settings-dock { display: none; } }
+
+/* Settings in a pane: the pane is its frame, so it fills it edge to edge (no card), and a narrow pane gets a
+   narrower section list. */
+.px-pane .px-pane-scroll:has(.px-settings) { padding: 0; overflow: hidden; scrollbar-gutter: auto; }
+.px-pane .px-settings { width: 100%; height: 100%; border-radius: 0; box-shadow: none; animation: none; }
+@media (min-width: 768px) {
+  @container px-pane (max-width: 720px) {
+    .px-pane .px-settings-nav { flex-basis: 172px; padding: 18px 8px; }
+    .px-pane .px-settings-page { padding: 20px 20px 32px; }
+  }
+}
+
+/* Zip ties on the Topology wires (pages.rs): the line being drawn, and the tie that holds the wires it crossed. */
+.px-wires { cursor: crosshair; }
+.px-wires button { cursor: pointer; }
+.px-tie-layer { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.px-tie-draw { stroke: var(--px-ink-2); stroke-width: 1.2; stroke-dasharray: 3 3; stroke-linecap: round; opacity: .7; }
+.px-tie-draw.px-fade { transition: opacity 160ms ease; opacity: 0; }
+.px-tie { pointer-events: all; cursor: grab; }
+.px-tie-moving, .px-tie-moving .px-tie { cursor: grabbing; }
+.px-tie .px-tie-hit { fill: transparent; }
+.px-tie rect:not(.px-tie-hit) { fill: var(--px-ink-2); opacity: .8; transition: opacity 120ms ease, fill 120ms ease; }
+.px-tie:hover rect:not(.px-tie-hit) { opacity: 1; fill: var(--px-ink); }
+/* the wires a line being drawn would tie */
+.px-wires path.px-tie-pick { stroke: var(--px-ink); opacity: 1; }
+
+/* Overlays share one set of parts.
+   - The backdrop colour behind a dialog, sheet or the settings window (lighter in the light theme).
+   - .px-pop: a popover or menu. The panel's edge plus the raised shadow, and it pops in as it fades out.
+   - .px-menu-item: a row in a menu.
+   - .px-close: the close button on a dialog, sheet, popover or the phone menu (bigger for a finger). */
+:root { --px-scrim: rgb(0 0 0 / .55); }
+.light { --px-scrim: rgb(20 21 24 / .32); }
+@layer components {
+  .px-scrim-bg { background: var(--px-scrim); }
+  .px-pop { box-shadow: var(--shadow-px-raised); animation: px-pop-in 140ms var(--ease-out-strong) both; }
+  .px-pop-scrim { animation: px-fade-in 140ms ease both; }
+  .px-menu-item { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4; color: var(--px-ink); text-align: left; cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
+  .px-menu-item:hover { background: var(--px-hover); }
+  .px-menu-item:disabled { opacity: .4; cursor: not-allowed; }
+  .px-menu-item-danger { color: var(--px-crimson); }
+  .px-menu-item-danger:hover { background: var(--px-crimson-soft); }
+  .px-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; border-radius: 8px; color: var(--px-muted); cursor: pointer; transition: color 120ms ease, background-color 120ms ease; }
+  .px-close:hover { color: var(--px-ink); background: var(--px-hover); }
+  .px-close-sm { width: 24px; height: 24px; }
+  @media (pointer: coarse) { .px-close { width: 40px; height: 40px; } .px-close-sm { width: 32px; height: 32px; } }
+}
+/* the phone inspector's backdrop fades in too (on a wide screen it slides in as a column instead) */
+@media (max-width: 1023px) { .px-insp:not(.px-exit) { animation: px-fade-in 160ms ease both; } }
+@media (prefers-reduced-motion: reduce) { .px-pop, .px-pop-scrim { animation: none; } }
+
+/* The inspector inside a pane. The pane's page and the inspector sit in one row, sized by the pane (not the window,
+   since a split pane can be narrow on a wide screen).
+   - Wide pane: a column on the pane's right; the page makes room as it widens, like a split.
+   - Narrow pane (640px or less): it slides over the pane's right side, so the page keeps its full width under it. */
+.px-pane-row { position: relative; flex: 1; min-height: 0; display: flex; container: pane / inline-size; }
+.px-insp.px-insp-pane { flex: none; width: 20rem; display: flex; flex-direction: column; padding: 0 6px 6px 0; overflow: hidden; animation: px-insp-in 300ms var(--ease-out-strong) both; }
+.px-insp-pane .px-insp-card { min-width: calc(20rem - 6px); animation: none; }
+.px-insp.px-insp-pane.px-exit { animation: px-insp-out 200ms var(--ease-out-strong) both !important; }
+.px-insp.px-insp-pane.px-exit .px-insp-card { animation: none !important; }
+@container pane (max-width: 640px) {
+  .px-insp.px-insp-pane { position: absolute; z-index: 6; top: 0; right: 0; bottom: 0; width: min(20rem, calc(100% - 36px)); padding: 0 6px 6px 0; animation: px-insp-slide 240ms var(--ease-out-strong) both; }
+  .px-insp-pane .px-insp-card { min-width: 0; box-shadow: var(--shadow-px-overlay); }
+  .px-insp.px-insp-pane.px-exit { animation: px-insp-slide-out 160ms ease both !important; }
+}
+@keyframes px-insp-slide { from { transform: translateX(28px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes px-insp-slide-out { from { transform: none; opacity: 1; } to { transform: translateX(28px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .px-insp.px-insp-pane { animation: none; } }

@@ -8,6 +8,9 @@ services:
     build:
       context: ../..
       dockerfile: docker/Dockerfile
+      args:
+        # quick rebuilds while iterating; see the note in docker/Dockerfile
+        PARALLAX_FAST_BUILD: "1"
     image: parallax:staging
     container_name: parallax-staging
     restart: "no"

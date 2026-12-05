@@ -22,6 +22,16 @@ pub const MIN_PASSWORD_LEN: usize = 8;
 /// Default session lifetime (7 days, in seconds).
 pub const SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 
+/// One signed-in admin browser, as the sessions list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInfo {
+    /// The session's token digest: names it for revoking, but can't be used to sign in.
+    pub id: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub device: Option<String>,
+}
+
 /// Handle to the `gui_users` and `gui_sessions` tables of an open database.
 ///
 /// Cheap to clone and safe to use from the GUI's async handlers without
@@ -221,6 +231,69 @@ impl GuiAuthStore {
         finish_tx(&conn, res).await
     }
 
+    /// Change the admin password from a signed-in browser. Only succeeds if the credential
+    /// generation still matches `expected_gen` (no other change raced it). The browser's old
+    /// session (`current_token`) is always replaced by a fresh one, which is returned; other
+    /// sessions are revoked when `sign_out_others` is set and kept otherwise.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn change_admin_password(
+        &self,
+        user_id: i64,
+        expected_gen: i64,
+        password_hash: &str,
+        current_token: &str,
+        sign_out_others: bool,
+        now_secs: i64,
+        ttl_secs: i64,
+    ) -> Result<Option<Secret>> {
+        validate_password_hash(password_hash)?;
+        let token = new_session_token();
+        let digest = sha256_hex(token.expose());
+        let old_digest = sha256_hex(current_token);
+        let expires = now_secs.saturating_add(ttl_secs);
+        let conn = self.connect().await?;
+        conn.execute("BEGIN IMMEDIATE", ()).await?;
+        let res = async {
+            let mut rows = conn
+                .query(
+                    "SELECT password_gen FROM gui_users WHERE id = ?1",
+                    (user_id,),
+                )
+                .await?;
+            let current_gen = rows.next().await?.map(|r| r.get::<i64>(0)).transpose()?;
+            drop(rows);
+            if current_gen != Some(expected_gen) {
+                return Ok(false);
+            }
+            conn.execute(
+                "UPDATE gui_users
+                 SET password_hash = ?1, password_gen = password_gen + 1, updated_at = ?2
+                 WHERE id = ?3",
+                (password_hash, now_secs, user_id),
+            )
+            .await?;
+            if sign_out_others {
+                conn.execute("DELETE FROM gui_sessions", ()).await?;
+            } else {
+                conn.execute(
+                    "DELETE FROM gui_sessions WHERE token_hash = ?1 OR expires_at <= ?2",
+                    (old_digest.as_str(), now_secs),
+                )
+                .await?;
+            }
+            conn.execute(
+                "INSERT INTO gui_sessions (token_hash, user_id, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                (digest.as_str(), user_id, now_secs, expires),
+            )
+            .await?;
+            Ok(true)
+        }
+        .await;
+        let changed = finish_tx(&conn, res).await?;
+        Ok(changed.then_some(token))
+    }
+
     /// Look up `(user_id, password_hash, password_gen)` for `username`.
     pub async fn user_credentials(&self, username: &str) -> Result<Option<(i64, String, i64)>> {
         let conn = self.connect().await?;
@@ -308,6 +381,95 @@ impl GuiAuthStore {
         }
     }
 
+    /// Note which browser a session belongs to ("Chrome on Windows").
+    pub async fn label_session(&self, token: &str, device: &str) -> Result<()> {
+        let digest = sha256_hex(token);
+        let conn = self.connect().await?;
+        conn.execute(
+            "UPDATE gui_sessions SET device = ?1 WHERE token_hash = ?2",
+            (device, digest.as_str()),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Every unexpired session, newest first.
+    pub async fn list_sessions(&self, now_secs: i64) -> Result<Vec<SessionInfo>> {
+        let conn = self.connect().await?;
+        let mut rows = conn
+            .query(
+                "SELECT token_hash, created_at, expires_at, device FROM gui_sessions
+                 WHERE expires_at > ?1 ORDER BY created_at DESC",
+                (now_secs,),
+            )
+            .await?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await? {
+            out.push(SessionInfo {
+                id: row.get::<String>(0)?,
+                created_at: row.get::<i64>(1)?,
+                expires_at: row.get::<i64>(2)?,
+                device: row.get::<Option<String>>(3)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The device icon chosen for each peer in the GUI, as (peer, icon) pairs in name order.
+    pub async fn peer_icons(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.connect().await?;
+        let mut rows = conn
+            .query("SELECT peer, icon FROM gui_peer_icons ORDER BY peer", ())
+            .await?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await? {
+            out.push((row.get::<String>(0)?, row.get::<String>(1)?));
+        }
+        Ok(out)
+    }
+
+    /// Set the icon shown for `peer`, or clear it with `None`.
+    pub async fn set_peer_icon(&self, peer: &str, icon: Option<&str>) -> Result<()> {
+        let conn = self.connect().await?;
+        conn.execute("DELETE FROM gui_peer_icons WHERE peer = ?1", (peer,))
+            .await?;
+        if let Some(icon) = icon {
+            conn.execute(
+                "INSERT INTO gui_peer_icons (peer, icon) VALUES (?1, ?2)",
+                (peer, icon),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// The id (digest) of the session `token` would use.
+    pub fn session_id(token: &str) -> String {
+        sha256_hex(token)
+    }
+
+    /// Revoke one session by its id. Returns whether one was removed.
+    pub async fn delete_session_by_id(&self, id: &str) -> Result<bool> {
+        let conn = self.connect().await?;
+        let n = conn
+            .execute("DELETE FROM gui_sessions WHERE token_hash = ?1", (id,))
+            .await?;
+        Ok(n > 0)
+    }
+
+    /// Revoke every session except `current_token`'s. Returns how many were removed.
+    pub async fn delete_other_sessions(&self, current_token: &str) -> Result<u64> {
+        let digest = sha256_hex(current_token);
+        let conn = self.connect().await?;
+        let n = conn
+            .execute(
+                "DELETE FROM gui_sessions WHERE token_hash != ?1",
+                (digest.as_str(),),
+            )
+            .await?;
+        Ok(n)
+    }
+
     /// Revoke one session token (logout).
     pub async fn delete_session(&self, token: &str) -> Result<()> {
         if token.is_empty() {
@@ -363,6 +525,21 @@ mod tests {
 
         let auth = store.gui_auth();
         assert!(!auth.has_admin().await.unwrap());
+
+        // Peer icons: none to start with; set, replace and clear.
+        assert!(auth.peer_icons().await.unwrap().is_empty());
+        auth.set_peer_icon("laptop", Some("laptop")).await.unwrap();
+        auth.set_peer_icon("phone", Some("phone")).await.unwrap();
+        auth.set_peer_icon("laptop", Some("desktop")).await.unwrap();
+        assert_eq!(
+            auth.peer_icons().await.unwrap(),
+            vec![
+                ("laptop".to_string(), "desktop".to_string()),
+                ("phone".to_string(), "phone".to_string()),
+            ]
+        );
+        auth.set_peer_icon("laptop", None).await.unwrap();
+        assert_eq!(auth.peer_icons().await.unwrap().len(), 1);
 
         // Short password and non-Argon2id hashes refused.
         assert!(hash_password(&Secret::new("short")).is_err());

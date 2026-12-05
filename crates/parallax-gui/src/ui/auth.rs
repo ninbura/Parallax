@@ -3,8 +3,9 @@
 use dioxus::prelude::*;
 
 use crate::types::AuthStatus;
-
-use super::icons::ApertureLogo;
+use crate::ui::components::CopyCommand;
+use crate::ui::components::FloatField;
+use crate::ui::icons::IconAlert;
 
 #[component]
 pub fn AuthScreen(status: AuthStatus, on_authenticated: EventHandler<AuthStatus>) -> Element {
@@ -74,94 +75,96 @@ pub fn AuthScreen(status: AuthStatus, on_authenticated: EventHandler<AuthStatus>
     };
 
     rsx! {
-        div { class: "min-h-screen bg-px-canvas text-px-ink flex items-center justify-center p-6",
-            div { class: "w-full max-w-sm bg-px-surface border border-px-border rounded-xl p-6 shadow-2xl space-y-5",
-                div { class: "flex items-center gap-3",
-                    ApertureLogo { size: 34 }
-                    div {
-                        h1 { class: "text-base font-semibold tracking-tight",
-                            if needs_setup { "Set Up Parallax Admin" } else { "Sign in to Parallax" }
-                        }
-                        p { class: "text-xs text-px-muted tabular-mono",
-                            if needs_setup { "First start · local Argon2id account" } else { "{listen_label}" }
-                        }
+        // Centred: the port above the title and form.
+        div { class: "relative z-10 min-h-[100dvh] text-px-ink flex flex-col items-center justify-center gap-7 p-6 pt-safe pb-safe",
+            // Bead, live, in his app-icon tile: /assets/signin.js mounts the WebGL renderer
+            // (assets/source/bead.js) here. Without WebGL it stays an empty dark tile.
+            div {
+                id: "px-signin-bead",
+                class: "px-port relative shrink-0 size-[152px] rounded-[34px]",
+                aria_hidden: "true",
+            }
+            div { class: "w-full max-w-[340px] space-y-6",
+                div { class: "flex flex-col items-center text-center",
+                    h1 { class: "font-display text-[30px] font-[650] tracking-[-0.035em]",
+                        if needs_setup { "Set up Parallax" } else { "Sign in to Parallax" }
+                    }
+                    if needs_setup {
+                        p { class: "mt-1.5 text-xs text-px-ink-2", "First start · local Argon2id account" }
                     }
                 }
 
                 if let Some(msg) = err_msg.read().as_ref() {
-                    div { class: "px-3 py-2 rounded-lg bg-px-crimson-soft border border-px-crimson-ring text-xs text-px-ink",
-                        "{msg}"
+                    div { role: "alert", class: "px-alert",
+                        span { class: "shrink-0 mt-px", IconAlert {} }
+                        span { "{msg}" }
                     }
                 }
 
                 form { class: "space-y-3.5", onsubmit: submit,
                     if needs_setup {
-                        div { class: "space-y-1",
-                            label { class: "block text-xs text-px-ink-2", r#for: "px-tok", "One-time setup token" }
-                            input {
-                                id: "px-tok",
-                                r#type: "password",
-                                autocomplete: "off",
-                                placeholder: "32-char hex token from gateway host",
-                                class: "w-full px-3 py-2 rounded-lg bg-px-canvas border border-px-border text-sm tabular-mono text-px-ink focus:outline-none focus:border-px-crimson",
-                                value: "{setup_token}",
-                                oninput: move |e| setup_token.set(e.value()),
-                            }
-                            if let Some(path) = &token_hint {
-                                p { class: "text-[11px] text-px-muted tabular-mono break-all",
-                                    "Read from {path}"
-                                }
+                        FloatField {
+                            id: "px-tok",
+                            label: "One-time setup token",
+                            autocomplete: "off",
+                            mono: true,
+                            value: setup_token.read().clone(),
+                            on_input: move |v| setup_token.set(v),
+                        }
+                        if let Some(path) = &token_hint {
+                            p { class: "-mt-1.5 px-1 text-xs text-px-muted tabular-mono break-all",
+                                "32-character hex token, read from {path}"
                             }
                         }
                     }
-                    div { class: "space-y-1",
-                        label { class: "block text-xs text-px-ink-2", r#for: "px-pw",
-                            if needs_setup { "New admin password (min 8 chars)" } else { "Admin password" }
-                        }
-                        input {
-                            id: "px-pw",
-                            r#type: "password",
-                            autocomplete: if needs_setup { "new-password" } else { "current-password" },
-                            class: "w-full px-3 py-2 rounded-lg bg-px-canvas border border-px-border text-sm text-px-ink focus:outline-none focus:border-px-crimson",
-                            value: "{password}",
-                            oninput: move |e| password.set(e.value()),
-                        }
+                    FloatField {
+                        id: "px-pw",
+                        label: if needs_setup { "New password (min 8 chars)" } else { "Password" },
+                        autocomplete: if needs_setup { "new-password" } else { "current-password" },
+                        mono: false,
+                        value: password.read().clone(),
+                        on_input: move |v| password.set(v),
                     }
                     if needs_setup {
-                        div { class: "space-y-1",
-                            label { class: "block text-xs text-px-ink-2", r#for: "px-pw2", "Confirm password" }
-                            input {
-                                id: "px-pw2",
-                                r#type: "password",
-                                autocomplete: "new-password",
-                                class: "w-full px-3 py-2 rounded-lg bg-px-canvas border border-px-border text-sm text-px-ink focus:outline-none focus:border-px-crimson",
-                                value: "{confirm}",
-                                oninput: move |e| confirm.set(e.value()),
-                            }
+                        FloatField {
+                            id: "px-pw2",
+                            label: "Confirm password",
+                            autocomplete: "new-password",
+                            mono: false,
+                            value: confirm.read().clone(),
+                            on_input: move |v| confirm.set(v),
                         }
                     }
                     button {
                         r#type: "submit",
                         disabled: *busy.read(),
-                        class: "w-full py-2 px-4 rounded-lg bg-px-crimson text-white text-sm font-medium hover:brightness-110 transition cursor-pointer disabled:opacity-50",
+                        class: "px-btn w-full h-11 px-4 text-sm font-semibold cursor-pointer disabled:opacity-50",
                         if *busy.read() {
                             "Working…"
                         } else if needs_setup {
-                            "Create Admin Password"
+                            "Create admin password"
                         } else {
-                            "Sign In"
+                            "Sign in"
                         }
                     }
                 }
 
-                if needs_setup {
-                    div { class: "pt-3 border-t border-px-border text-xs text-px-muted",
-                        "You can also initialize or reset the password from the host with "
-                        code { class: "tabular-mono text-px-ink-2", "parallax gui password" }
+                p { class: "text-center text-xs text-px-ink-2",
+                    if needs_setup {
+                        "You can also set the password from the host with "
+                        CopyCommand { cmd: "parallax gui password" }
                         " or restore a backup with "
                         code { class: "tabular-mono text-px-ink-2", "parallax backup restore <file>" }
                         "."
+                    } else {
+                        "Forgot it? Run "
+                        CopyCommand { cmd: "parallax gui password" }
+                        " on the gateway."
                     }
+                }
+                p { class: "-mt-3 text-center text-xs text-px-ink-2",
+                    "Gateway · "
+                    span { class: "tabular-mono", "{listen_label}" }
                 }
             }
         }

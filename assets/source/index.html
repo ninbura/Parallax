@@ -4,6 +4,8 @@
 <body><div id="bead"></div><nav><button type="button" data-s="watching">watching</button><button type="button" data-s="connecting">connecting</button><button type="button" data-s="off">off</button><button type="button" data-s="asleep">asleep</button></nav>
 <script>
 // Bead, Parallax's mascot, drawn live with WebGL. No dependencies.
+// WebGL 2 (GLSL ES 3.00) with real bloom on the beams where the device has it. If frames run slower than about
+// 45 a second for two seconds, the beams drop the bloom (one pass, like WebGL 1). No WebGL 2: the WebGL 1 renderer.
 // Usage:
 //   const bead = Bead.mount(element, { state: 'watching' });   // the element needs a size; Bead sits centred at half its shorter side
 //   bead.setState('connecting');                               // 'watching' | 'connecting' | 'off' | 'asleep'
@@ -59,13 +61,28 @@ function fDripCursorPicture(kind){
  }
  return canvas;
 }
+// ---- WebGL 2 for the sphere and eyes (2026-11-30): the same shader in GLSL ES 3.00, checked once on a throwaway canvas
+// and used only when it compiles; otherwise the WebGL 1 shader above, unchanged.
+const dripMarkVertex2='#version 300 es\nin vec2 a;out vec2 v;void main(){v=a*.5+.5;gl_Position=vec4(a,0.,1.);}';
+const dripMarkFragment2=dripMarkFragment.replace('precision highp float;','#version 300 es\nprecision highp float;\nout vec4 fragOut;')
+ .replace(/varying /g,'in ').replace(/texture2D\(/g,'texture(').replace(/gl_FragColor/g,'fragOut').replace(/\bpatch\b/g,'patchV');   // "patch" is a reserved word in GLSL ES 3.00
+let chrome2ok=null;
+const chrome2=()=>{
+ if(chrome2ok!==null)return chrome2ok;chrome2ok=false;
+ try{const c=document.createElement('canvas');c.width=c.height=8;const g=c.getContext('webgl2');
+  if(g){const mk=(t,src)=>{const sh=g.createShader(t);g.shaderSource(sh,src);g.compileShader(sh);if(!g.getShaderParameter(sh,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(sh));return sh};
+   const p=g.createProgram();g.attachShader(p,mk(g.VERTEX_SHADER,dripMarkVertex2));g.attachShader(p,mk(g.FRAGMENT_SHADER,dripMarkFragment2));g.linkProgram(p);
+   chrome2ok=!!g.getProgramParameter(p,g.LINK_STATUS);const lc=g.getExtension('WEBGL_lose_context');lc&&lc.loseContext()}}
+ catch(e){console.warn('Bead chrome: WebGL 2 unavailable, using WebGL 1:',e)}
+ return chrome2ok};
 function fDripChrome(host,{size=22,shape=0,tint=[1,1,1],cut=false,laser=false,glance=true,blinks=true,beams=null,slowBlink=1}={}){
  const canvas=document.createElement('canvas');let gl=null;
- try{gl=canvas.getContext('webgl',{alpha:true,premultipliedAlpha:true,antialias:false,preserveDrawingBuffer:true})}catch(e){}
+ const v2=chrome2();
+ try{gl=canvas.getContext(v2?'webgl2':'webgl',{alpha:true,premultipliedAlpha:true,antialias:false,preserveDrawingBuffer:true})}catch(e){}
  if(!gl)return null;
  const make=(type,source)=>{const shader=gl.createShader(type);gl.shaderSource(shader,source);gl.compileShader(shader);if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader)||'shader');return shader};
  let program;
- try{program=gl.createProgram();gl.attachShader(program,make(gl.VERTEX_SHADER,dripMarkVertex));gl.attachShader(program,make(gl.FRAGMENT_SHADER,dripMarkFragment));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program)||'link')}
+ try{program=gl.createProgram();gl.attachShader(program,make(gl.VERTEX_SHADER,v2?dripMarkVertex2:dripMarkVertex));gl.attachShader(program,make(gl.FRAGMENT_SHADER,v2?dripMarkFragment2:dripMarkFragment));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program)||'link')}
  catch(error){console.error('Drip gang:',error);return null}
  gl.useProgram(program);
  // A picture to mirror (the slot canyon's canvas), copied in on texture unit 1 each frame it is given.
@@ -155,7 +172,7 @@ function fDripChrome(host,{size=22,shape=0,tint=[1,1,1],cut=false,laser=false,gl
 }
 const beamVertex="attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}";
 const beamFragment="precision highp float;\nuniform vec2 uRes,uP0,uP1,uD0,uD1;\nuniform float uU,uGrow,uHaze,uOpen,uFace,uTime,uTall;\n// How each beam's light reads on camera (red: strong in red, weak in green and blue), and the flare's colour.\nuniform vec3 uRespA,uRespB,uFlare;\n// Where each beam ends (pixels along it; 0 runs on out of frame), the point both meet on, and how lit that point is.\nuniform float uL0,uL1,uHit;uniform vec2 uT;\n// Laser speckle: how strong (0 none, 1 full) and how big each grain is, in pixels.\nuniform float uSpk,uSpkSize;\n// How far each beam is turned toward the camera (0 across the frame, 1 straight down the lens): it shortens, swells,\n// and at 1 is a white-hot disc over its eye.\nuniform vec2 uTw;\nfloat roundBox(vec2 p,vec2 b,float rad){vec2 q=abs(p)-b+rad;return length(max(q,0.))+min(max(q.x,q.y),0.)-rad;}\nfloat hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}\nfloat noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}\n// The beam as its eye pushed toward the camera: the eye's rounded outline carried along the beam's way, growing as it\n// comes closer. Returns how far this pixel is from that outline (eye units, below 0 inside), where across the beam it\n// is, and how far along. Only outlines near the pixel's own place along the beam can reach it, so only those are tried.\nvec3 swept(vec2 q,vec2 p,vec2 d,float tw){\n // Squeezed by a blink the beam narrows too, and spreads less as it comes toward us (Briton, 2026-11-25).\n float thin=smoothstep(.07,.75,uOpen),gr=uGrow*mix(.3,1.,thin)*(1.+tw*tw*3.5);\n vec2 ext=vec2(1.18*mix(.4,1.,thin),uTall*uOpen*1.06);float rad=min(.95,min(ext.x,ext.y));\n vec2 v=q-p;float t0=max(dot(v,d),0.),win=2.4*uU*(1.+t0*gr),best=1e3,bt=t0;\n for(int i=0;i<13;i++){float t=max(t0+(float(i)/12.-.5)*2.*win,0.),s=1.+t*gr,f=roundBox((q-(p+d*t))/(uU*s),ext,rad);if(f<best){best=f;bt=t;}}\n // A second, finer pass round the best outline, so a fast-widening beam (one coming at the camera) keeps smooth edges.\n float c0=bt;for(int i=0;i<7;i++){float t=max(c0+(float(i)/6.-.5)*win/3.,0.),s=1.+t*gr,f=roundBox((q-(p+d*t))/(uU*s),ext,rad);if(f<best){best=f;bt=t;}}\n return vec3(best,(v.x*d.y-v.y*d.x)/(uU*(1.+bt*gr)),bt);\n}\n// Light from one beam (Briton, 2026-11-24, after a reference frame: \"it feels layered\"): no flat body with a rim, but\n// one column of light, brightest deep inside and falling off smoothly through its edge into the air, with streaks of\n// energy running along it that drift outward. Red that strong reads white-yellow in the middle, then orange, then red.\nfloat beam(vec2 q,vec2 p,vec2 d,float L,float tw){\n vec3 s=swept(q,p,d,tw);float f=s.x,inside=max(-f,0.),o=max(f,0.);\n // A blink squeezes the beam to a thin, still white-hot line before it goes out (Briton, 2026-11-25), so the core is\n // measured against how open the eye is: a thin beam burns as hot as a full one.\n // (Briton, 2026-11-27: \"the beam is supposed to fill the eye\") white-hot right across the eye where it leaves him\n float core=1.-exp(-inside*2.2*mix(5.,1.,smoothstep(0.,uU*4.,s.z))/max(uOpen,.08));\n float along=s.z/(uU*10.)-uTime*1.4;\n float fil=noise(vec2(s.y*2.4,along))*.6+noise(vec2(s.y*6.,along*2.3-uTime*.7))*.4;\n float body=(9.5*core*(.72+.56*fil))*step(f,0.);\n // It eases in over its first eye-width or two out of the eye (Briton, 2026-11-24: \"a fade, not a harsh cutoff\",\n // then \"the lasers hide near the eyes\"): already half lit where it leaves the eye, full a little way out.\n float rise=mix(.5,1.,smoothstep(-uU,uU*2.6,s.z));\n // Turned at the camera the beam's own shape fades away (no stub, no stepped edges) and the round bloom takes over.\n float stop=L>0.?smoothstep(L*1.5+uU,L*.4,s.z)*smoothstep(.62,.15,tw):L<0.?0.:1.;\n // Laser speckle (Briton, 2026-11-26: \"way more noise, that's what lasers look like\"): a fine, boiling grain over the\n // whole beam. Its brightness follows speckle's own spread (mostly near the mean, some grains dark, a few very bright),\n // strong enough that dark grains show even in the white-hot middle.\n vec2 sc=floor(q/max(uSpkSize,.5))+floor(mod(uTime*18.,64.))*vec2(17.,31.);vec3 p3=fract(vec3(sc.xyx)*.1031);p3+=dot(p3,p3.yzx+33.33);\n float h=fract((p3.x+p3.y)*p3.z),spk=max(mix(1.,-log(max(h,.02)),uSpk),0.);\n return ((body+.9*exp(-o*o*2.2))*rise+(.35*exp(-o*o*.35)+.1*exp(-o*.5))*mix(.5,1.,rise)*mix(.35,1.,uOpen))*stop*spk;\n}\n// A beam turned at the camera, seen end on (Briton, 2026-11-26: it should look as it does side on, only bigger): the\n// eye's own outline, grown, lit just like the beam's body, white-hot inside with the same streaks and glow.\nfloat cap(vec2 q,vec2 p,float tw){\n if(tw<=0.)return 0.;\n float S=1.+tw*2.6;vec2 ext=vec2(1.05,uTall*uOpen),u=(q-p)/(uU*S);float rad=min(.95,min(ext.x,ext.y));\n float f=roundBox(u,ext,rad)*mix(1.,S,.5),inside=max(-f,0.),o=max(f,0.);\n float core=1.-exp(-inside*2.2/max(uOpen,.08));\n float fil=noise(u*1.6+uTime*vec2(.3,-.9))*.6+noise(u*4.-uTime*.7)*.4;\n float body=9.5*core*(.72+.56*fil)*step(f,0.);\n return (body+.9*exp(-o*o*2.2)+.35*exp(-o*o*.35)+.1*exp(-o*.5))*smoothstep(0.,.35,tw);\n}\nvoid main(){\n vec2 q=vec2(gl_FragCoord.x,uRes.y-gl_FragCoord.y);\n float shut=smoothstep(.07,.1,uOpen),Ia=beam(q,uP0,uD0,uL0,uTw.x)*shut,Ib=beam(q,uP1,uD1,uL1,uTw.y)*shut;\n float da=length(q-uP0)/uU,db=length(q-uP1)/uU;\n \n float hd=length(q-uT)/uU,H=uHit*shut*(7.*exp(-hd*hd*.9)+1.1*exp(-hd*.55));Ia+=H*.5;Ib+=H*.5;\n // His light fills the air: a bloom round his face and a faint wash over the whole frame, in both beams' colours.\n vec2 m=q-(uP0+uP1)*.5;float haze=(exp(-length(m)/(uHaze*.3))*.06)*uOpen;\n vec3 c=min((1.-exp(-(Ia+haze*.5)*uRespA))+(1.-exp(-(Ib+haze*.5)*uRespB)),1.);\n float I=Ia+Ib+haze;\n // The anamorphic flare, kept quiet and in the beams' own colour: one thin horizontal streak from each eye, strongest\n // when he looks down the lens, and faint ghosts on the line through the middle of the frame.\n vec3 flare=vec3(0.);vec2 C=uRes*.5;\n for(int i=0;i<2;i++){\n  vec2 e=i==0?uP0:uP1,v=q-e;\n  flare+=uFlare*exp(-abs(v.y)/(uU*.42))*exp(-abs(v.x)/(uRes.x*.2))*.3;\n  flare+=uFlare*.85*exp(-abs(v.y)/(uU*1.3))*exp(-abs(v.x)/(uRes.x*.28))*.08;\n  for(int j=0;j<2;j++){\n   float sc=j==0?-.6:-1.3;vec2 g=C+(C-e)*sc,w=q-g;float r=uU*(1.5+abs(sc)*1.5),dd=length(vec2(w.x,w.y/1.7))/r;\n   flare+=uFlare*smoothstep(1.,.5,dd)*.025;\n  }\n }\n flare*=uOpen*uFace*(1.+2.5*max(uTw.x,uTw.y));\n gl_FragColor=vec4(min(c+flare,1.),1.-exp(-I*.95));\n}";
-const fBeams=canvas=>{
+const fBeams1=canvas=>{
  let gl=null;try{gl=canvas.getContext('webgl',{alpha:true,antialias:false,premultipliedAlpha:true,preserveDrawingBuffer:true})}catch(e){}
  if(!gl)return null;
  const make=(type,src)=>{const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s};
@@ -179,6 +196,79 @@ const fBeams=canvas=>{
   gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
  };
 };
+// ---- WebGL 2 beams (2026-11-30): the same beam light, drawn unclamped into a half-float buffer, then real bloom (only
+// what's brighter than white spreads, at five sizes) and the same exposure curve at the end. Falls back to the WebGL 1
+// version (fBeams1) when WebGL 2 or float render targets aren't there, so every device gets a Bead.
+// Whether WebGL 2 beams work here is checked once, on a throwaway canvas: a canvas that has given out a WebGL 2
+// context can't then give a WebGL 1 one, so the real canvas is only asked for the version that will work.
+let beams2ok=null;
+const fBeams=canvas=>{
+ if(beams2ok===null){beams2ok=false;try{const c=document.createElement('canvas');c.width=c.height=8;const d=fBeams2(c);beams2ok=!!d;
+  const g=c.getContext('webgl2');g&&g.getExtension('WEBGL_lose_context')&&g.getExtension('WEBGL_lose_context').loseContext()}catch(e){console.warn('Bead beams: WebGL 2 unavailable, using WebGL 1:',e)}}
+ return beams2ok?fBeams2(canvas):fBeams1(canvas);
+};
+const fBeams2=canvas=>{
+ let gl=null;try{gl=canvas.getContext('webgl2',{alpha:true,antialias:false,premultipliedAlpha:true,preserveDrawingBuffer:true})}catch(e){}
+ if(!gl)return null;
+ const hdr=!!gl.getExtension('EXT_color_buffer_float');gl.getExtension('OES_texture_float_linear');
+ const IF=hdr?gl.RGBA16F:gl.RGBA8,TY=hdr?gl.HALF_FLOAT:gl.UNSIGNED_BYTE;
+ const make=(type,src)=>{const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s};
+ const VS='#version 300 es\nin vec2 a;out vec2 v;void main(){v=a*.5+.5;gl_Position=vec4(a,0.,1.);}';
+ const program=fs=>{const p=gl.createProgram();gl.attachShader(p,make(gl.VERTEX_SHADER,VS));gl.attachShader(p,make(gl.FRAGMENT_SHADER,fs));gl.bindAttribLocation(p,0,'a');gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));return p};
+ // the beam shader in GLSL ES 3.00: same maths, but it hands back light (unclamped) and its strength, not a finished colour
+ const beamFS=beamFragment.replace('precision highp float;','#version 300 es\nprecision highp float;\nout vec4 fragOut;')
+  .replace(' vec3 c=min((1.-exp(-(Ia+haze*.5)*uRespA))+(1.-exp(-(Ib+haze*.5)*uRespB)),1.);',' vec3 c=(Ia+haze*.5)*uRespA+(Ib+haze*.5)*uRespB;')
+  .replace('gl_FragColor=vec4(min(c+flare,1.),1.-exp(-I*.95));','fragOut=vec4(c+flare*1.2,I);')
+  .replace(/gl_FragColor/g,'fragOut');
+ // bloom: keep what's over white, then blur by halving and doubling (four taps down, a nine-tap tent up)
+ const brightFS='#version 300 es\nprecision highp float;in vec2 v;out vec4 o;uniform sampler2D t;uniform vec2 px;void main(){vec4 s=(texture(t,v+px*vec2(-.5,-.5))+texture(t,v+px*vec2(.5,-.5))+texture(t,v+px*vec2(-.5,.5))+texture(t,v+px*vec2(.5,.5)))*.25;vec3 e=1.-exp(-s.rgb);o=vec4(max(e-.82,0.)*4.,0.);}';
+ const downFS='#version 300 es\nprecision highp float;in vec2 v;out vec4 o;uniform sampler2D t;uniform vec2 px;void main(){o=(texture(t,v)*4.+texture(t,v+px*vec2(-1,-1))+texture(t,v+px*vec2(1,-1))+texture(t,v+px*vec2(-1,1))+texture(t,v+px*vec2(1,1)))/8.;}';
+ const upFS='#version 300 es\nprecision highp float;in vec2 v;out vec4 o;uniform sampler2D t;uniform vec2 px;void main(){vec4 s=texture(t,v)*4.;s+=(texture(t,v+px*vec2(-1,0))+texture(t,v+px*vec2(1,0))+texture(t,v+px*vec2(0,-1))+texture(t,v+px*vec2(0,1)))*2.;s+=texture(t,v+px*vec2(-1,-1))+texture(t,v+px*vec2(1,-1))+texture(t,v+px*vec2(-1,1))+texture(t,v+px*vec2(1,1));o=s/16.;}';
+ // the finish: the beams' light plus the bloom through the same exposure curve the WebGL 1 shader used
+ const outFS='#version 300 es\nprecision highp float;in vec2 v;out vec4 o;uniform sampler2D t,b;uniform float k;void main(){vec4 s=texture(t,v);vec3 g=texture(b,v).rgb*k;vec3 c=min(1.-exp(-(s.rgb+g)),1.);float a=1.-exp(-(s.a+dot(g,vec3(.6,.3,.1))*1.4)*.95);o=vec4(c,a);}';
+ const liteFS=beamFragment.replace('precision highp float;','#version 300 es\nprecision highp float;\nout vec4 fragOut;').replace(/gl_FragColor/g,'fragOut');
+ let pB,pBright,pDown,pUp,pOut,pLite;
+ try{pB=program(beamFS);pLite=program(liteFS);pBright=program(brightFS);pDown=program(downFS);pUp=program(upFS);pOut=program(outFS)}
+ catch(error){console.warn('Bead beams: WebGL 2 shaders failed:',error);return null}
+ const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+ gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+ const u=(p,n)=>gl.getUniformLocation(p,n);
+ const locs=p=>({res:u(p,'uRes'),p0:u(p,'uP0'),p1:u(p,'uP1'),d0:u(p,'uD0'),d1:u(p,'uD1'),u:u(p,'uU'),grow:u(p,'uGrow'),haze:u(p,'uHaze'),open:u(p,'uOpen'),face:u(p,'uFace'),time:u(p,'uTime'),tall:u(p,'uTall'),respA:u(p,'uRespA'),respB:u(p,'uRespB'),flare:u(p,'uFlare'),l0:u(p,'uL0'),l1:u(p,'uL1'),hit:u(p,'uHit'),tg:u(p,'uT'),tw:u(p,'uTw'),spk:u(p,'uSpk'),spkSize:u(p,'uSpkSize')});
+ const atLite=locs(pLite);
+ const at0={res:u(pB,'uRes'),p0:u(pB,'uP0'),p1:u(pB,'uP1'),d0:u(pB,'uD0'),d1:u(pB,'uD1'),u:u(pB,'uU'),grow:u(pB,'uGrow'),haze:u(pB,'uHaze'),open:u(pB,'uOpen'),face:u(pB,'uFace'),time:u(pB,'uTime'),tall:u(pB,'uTall'),respA:u(pB,'uRespA'),respB:u(pB,'uRespB'),flare:u(pB,'uFlare'),l0:u(pB,'uL0'),l1:u(pB,'uL1'),hit:u(pB,'uHit'),tg:u(pB,'uT'),tw:u(pB,'uTw'),spk:u(pB,'uSpk'),spkSize:u(pB,'uSpkSize')};
+ const LEVELS=5;let targets=[],tw=0,th=0;
+ const target=(w,h)=>{const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,IF,w,h,0,gl.RGBA,TY,null);
+  for(const [k,val] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,val);
+  const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);return {tex,fb,w,h}};
+ const resize=(W,H)=>{if(W===tw&&H===th)return;for(const t of targets){gl.deleteTexture(t.tex);gl.deleteFramebuffer(t.fb)}targets=[target(W,H)];
+  let w=W,h=H;for(let i=0;i<LEVELS;i++){w=Math.max(1,w>>1);h=Math.max(1,h>>1);targets.push(target(w,h))}tw=W;th=H};
+ const pass=(p,src,dst,extra)=>{gl.useProgram(p);gl.bindFramebuffer(gl.FRAMEBUFFER,dst?dst.fb:null);const W=dst?dst.w:canvas.width,H=dst?dst.h:canvas.height;gl.viewport(0,0,W,H);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,src.tex);gl.uniform1i(u(p,'t'),0);gl.uniform2f(u(p,'px'),1/src.w,1/src.h);if(extra)extra();gl.drawArrays(gl.TRIANGLE_STRIP,0,4)};
+ const draw=({eyes,ways,unitPx,iconPx,open,face,time,look,growPx,len=[0,0],hit=0,target:tg={x:0,y:0},toward=[0,0]})=>{
+  const W=canvas.width,H=canvas.height,lite=draw.lite;
+  gl.disable(gl.BLEND);const at=lite?atLite:at0;
+  if(lite){gl.useProgram(pLite);gl.bindFramebuffer(gl.FRAMEBUFFER,null)}else{resize(W,H);gl.useProgram(pB);gl.bindFramebuffer(gl.FRAMEBUFFER,targets[0].fb)}
+  gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(at.res,W,H);gl.uniform2f(at.p0,eyes[0].x,eyes[0].y);gl.uniform2f(at.p1,eyes[1].x,eyes[1].y);
+  gl.uniform2f(at.d0,ways[0].x,ways[0].y);gl.uniform2f(at.d1,ways[1].x,ways[1].y);
+  gl.uniform1f(at.u,unitPx);gl.uniform1f(at.grow,1/(growPx||iconPx*.45));gl.uniform1f(at.haze,iconPx);gl.uniform1f(at.open,open);gl.uniform1f(at.face,face);gl.uniform1f(at.time,time);
+  gl.uniform1f(at.tall,look.tall);gl.uniform3fv(at.respA,look.respA);gl.uniform3fv(at.respB,look.respB);gl.uniform3fv(at.flare,look.flare);gl.uniform1f(at.l0,len[0]);gl.uniform1f(at.l1,len[1]);gl.uniform1f(at.hit,hit);gl.uniform2f(at.tg,tg.x,tg.y);gl.uniform2f(at.tw,toward[0],toward[1]);
+  const G=(typeof window!=='undefined'&&window.beadGrain)||{};gl.uniform1f(at.spk,G.beam==null?.31:G.beam);gl.uniform1f(at.spkSize,G.size==null?.8:G.size);
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  if(lite)return;
+  pass(pBright,targets[0],targets[1]);
+  for(let i=1;i<LEVELS;i++)pass(pDown,targets[i],targets[i+1]);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  for(let i=LEVELS;i>1;i--)pass(pUp,targets[i],targets[i-1]);
+  gl.disable(gl.BLEND);
+  const strength=(typeof window!=='undefined'&&window.beadBloom!=null)?window.beadBloom:.45;
+  gl.useProgram(pOut);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,targets[1].tex);gl.uniform1i(u(pOut,'b'),1);
+  pass(pOut,targets[0],null,()=>gl.uniform1f(u(pOut,'k'),strength));
+ };
+ draw.webgl=2;draw.hdr=hdr;draw.lite=false;
+ return draw;
+};
 const looks={"watching":{"respA":[1.5,0.2,0.11],"respB":[1.5,0.2,0.11],"deepL":[1,0.05,0.02],"deepR":[1,0.05,0.02],"hot":[1,0.62,0.5],"flare":[1,0.22,0.12]},"connecting":{"respA":[0.2,0.62,1.6],"respB":[0.3,0.26,1.6],"deepL":[0.06,0.42,1],"deepR":[0.26,0.22,1],"hot":[0.72,0.86,1],"flare":[0.32,0.5,1]}};
 const eyeGeo=g=>({gap:2.3+.6*g,tall:1.6+.32*g});
 const unit=v=>{const l=Math.hypot(v.x,v.y);return {x:v.x/l,y:v.y/l}};
@@ -194,7 +284,12 @@ const beadMount=(plate,{state='watching',size=0,look=null}={})=>{
   if(!mark){well.remove();beams.remove();return null}
   const draw=fBeams(beams);let st=state,geo=0,raf=0,set='';
   const fit=()=>{const b=plate.getBoundingClientRect(),d=Math.min(2,devicePixelRatio||1);beams.width=Math.max(1,Math.round(b.width*d));beams.height=Math.max(1,Math.round(b.height*d))};fit();addEventListener('resize',fit);
+  let lastT=0,slowFor=0;
   const tick=()=>{raf=requestAnimationFrame(tick);
+   {const now=performance.now(),dt=lastT?now-lastT:0;lastT=now;
+    if(draw&&draw.webgl===2&&!draw.lite&&document.visibilityState==='visible'&&dt>0&&dt<250){
+     slowFor=dt>1000/45?slowFor+dt:Math.max(0,slowFor-dt*.5);
+     if(slowFor>2000){draw.lite=true;console.info('Bead: frames were slow, so the beams dropped their bloom (WebGL 2 lite).')}}}
    const off=st==='off'||st==='asleep',mode=st==='connecting'?'connecting':'watching';
    if(set!==st){set=st;mark.eyes.setBlinking(st==='watching'||st==='off');mark.eyes.setPace(st==='connecting'?2.2:16);mark.setLaser(off?0:1)}
    if(st==='asleep')mark.eyes.follow(0,-.6);
@@ -202,16 +297,21 @@ const beadMount=(plate,{state='watching',size=0,look=null}={})=>{
    geo+=((mode==='connecting'?1:0)-geo)*.08;
    const lk=looks[mode],g=st==='asleep'?{gap:2.3,tall:.22}:eyeGeo(geo);
    mark.setEyes({...g,deepL:lk.deepL,deepR:lk.deepR,hot:lk.hot});
-   const gl=beams.getContext('webgl');
+   const gl=beams.getContext(draw&&draw.webgl===2?'webgl2':'webgl');
    if(off){mark.setBeams(null);if(gl){gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT)}return}
    const s=mark.eyes.state,ways=waysFor(s.look);mark.setBeams([ways[0].x,-ways[0].y,ways[1].x,-ways[1].y]);
    const b=plate.getBoundingClientRect();if(!b.width||!draw)return;
    const dpr=beams.width/b.width,e=mark.eyesOnScreen(),open=Math.max(1-e.blink,.07);
    draw({eyes:e.points.map(p=>({x:(p.x-b.left)*dpr,y:(p.y-b.top)*dpr})),ways,unitPx:markPx/24*dpr,iconPx:markPx/.9*dpr,open,face:1-Math.min(1,Math.hypot(s.look[0],s.look[1])*.55),time:performance.now()/1000,look:{...lk,tall:g.tall}});
   };tick();
-  return {mark,beams,setState(n){st=n},destroy(){cancelAnimationFrame(raf);removeEventListener('resize',fit);for(const c of [mark.canvas,beams]){try{c.getContext('webgl').getExtension('WEBGL_lose_context').loseContext()}catch(e){}}well.remove();beams.remove()}};
+  return {mark,beams,draw,get lite(){return !!(draw&&draw.lite)},setState(n){st=n},destroy(){cancelAnimationFrame(raf);removeEventListener('resize',fit);for(const c of [mark.canvas,beams]){try{c.getContext('webgl').getExtension('WEBGL_lose_context').loseContext()}catch(e){}}well.remove();beams.remove()}};
  };
-window.Bead={mount:beadMount};
+window.Bead={mount:beadMount,
+ // which WebGL each part runs on: {beams: 2, sphere: 2} where WebGL 2 works, 1 on older devices.
+ // A mounted Bead's .lite is true once slow frames made his beams drop their bloom.
+ version:()=>({beams:beams2ok===false?1:2,sphere:chrome2()?2:1}),
+ // call before the first mount to use the WebGL 1 renderer everywhere
+ useWebGL1:()=>{beams2ok=false;chrome2ok=false}};
 })();
 </script>
 <script>const bead=Bead.mount(document.getElementById('bead'),{state:'watching'});document.querySelectorAll('nav button').forEach(b=>{b.setAttribute('aria-pressed',b.dataset.s==='watching');b.onclick=()=>{bead.setState(b.dataset.s);document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-pressed',x===b))}})</script>

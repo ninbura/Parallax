@@ -12,11 +12,37 @@ RUN apk add --no-cache musl-dev curl bash \
     && rustup target add wasm32-unknown-unknown
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+COPY assets/brand ./assets/brand
+COPY assets/gateway ./assets/gateway
+COPY assets/client/app.svg ./assets/client/app.svg
+COPY assets/client/app-linux-32.png ./assets/client/app-linux-32.png
 COPY crates ./crates
+# brand files the web GUI embeds: Bead's live renderer and the favicon
+COPY assets/source/bead.js ./assets/source/bead.js
+COPY assets/gateway/favicon.svg ./assets/gateway/favicon.svg
+COPY assets/fonts/Allo-latin.woff2 ./assets/fonts/Allo-latin.woff2
+COPY assets/vendor/kubai ./assets/vendor/kubai
 COPY dev/build-gui-assets.sh ./dev/build-gui-assets.sh
-RUN ./dev/build-gui-assets.sh \
+# The cargo registry, the target dir and the GUI tool downloads live in BuildKit cache
+# mounts, so a rebuild after a small change recompiles only what changed. The cache isn't
+# part of the image, so the binary is copied out to /out.
+#
+# PARALLAX_FAST_BUILD=1 (set by dev/staging/compose.yml only) trades runtime speed for build
+# speed: light optimisation, incremental compiling and many codegen units, so a small change
+# rebuilds in about a minute. Release images keep the default (0) and build as before.
+ARG PARALLAX_FAST_BUILD=0
+RUN --mount=type=cache,id=parallax-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=parallax-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=parallax-target,target=/src/target \
+    --mount=type=cache,id=parallax-gui-tools,target=/root/.cache/parallax-gui-tools \
+    if [ "$PARALLAX_FAST_BUILD" = 1 ]; then \
+        export CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_PROFILE_RELEASE_INCREMENTAL=true \
+               CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_PROFILE_RELEASE_LTO=false; \
+    fi \
+    && ./dev/build-gui-assets.sh \
     && PARALLAX_GUI_REQUIRE_BUNDLE=1 cargo build --release -p parallax-cli \
-    && strip target/release/parallax
+    && mkdir -p /out && cp target/release/parallax /out/parallax \
+    && strip /out/parallax
 
 FROM alpine:3.24 AS runtime
 # wireguard-tools: wg/wg-quick; nftables: nft; iptables+ipset: fallback backend;
@@ -45,4 +71,4 @@ COPY --chmod=0755 dist/parallax-${TARGETARCH}/parallax /usr/local/bin/parallax
 COPY dist/parallax-${TARGETARCH}/THIRD-PARTY-LICENSES /usr/share/licenses/parallax/
 
 FROM runtime AS local
-COPY --from=build /src/target/release/parallax /usr/local/bin/parallax
+COPY --from=build /out/parallax /usr/local/bin/parallax
